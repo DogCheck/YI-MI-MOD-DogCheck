@@ -8,6 +8,8 @@
 - [软件峰值](src/mta/soft_peak.c)：手动对焦辅助，支持颜色和灵敏度调整。构图线和测光标记见 [photo_guides.c](src/mta/photo_guides.c)。
 - [Windows LUT 工具](tools/m1lut_native/M1LutTool.cs)：拖入 `.cube` 或已有 `M1LUT.BIN`，生成或追加色表。更新前请另存备份。
 
+详细操作和实现边界见 [新 UI、多页 LUT 与峰值对焦](docs/FEATURES.md)。第三方工具作者可参考 [M1LUT.BIN 格式说明](docs/LUT_FORMAT.md)。
+
 ## V33 测试说明
 
 V33 保留 V32 的采样日志，只跳过 `stands, switch at ON` 对应的两条自动重启判断。它没有消除死锁的根因。若相机无响应，可能需要手动恢复。请勿在写卡时断电。
