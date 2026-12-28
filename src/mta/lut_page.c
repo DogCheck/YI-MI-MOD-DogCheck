@@ -35,8 +35,13 @@ _Static_assert(GAMMA+8192==0x0164FF00u, "ADRP boundary");
 static volatile u32 second, loaded;
 volatile u32 dial_selected,drawer;
 static volatile u32 hud_down, painted;
-static volatile u32 reduction;
-static u32 pending_mix,mix_time,pending_video;
+enum { COLORS=7, ALL_SAT=3*COLORS, MIX=ALL_SAT+1, TUNES=MIX+1 };
+typedef signed char Grade[TUNES];
+/* The bank is immutable after validation. Each external slot owns its edits. */
+static Grade grades[26],draft;
+static u32 edited,channel,control;
+static volatile u32 grade_rev;
+static volatile u32 pending_mix,mix_time,pending_video;
 extern void open_peak_settings(void);
 volatile u32 lut_live;
 extern void converter(u32,u32), live_apply(u32);
@@ -49,16 +54,19 @@ static u32 chosen(void) {
     u32 key = MARK;
     if (key == 0x314C394Du) return 1;
     if ((key>>24)==0x6Cu) {
-        for (u32 i=1; i<=loaded; ++i) if (profile(i)->key==key) return i+1;
+        static u32 last;
+        u32 count=loaded,i=last;
+        if(i && i<=count && profile(i)->key==key) return i+1;
+        for (i=1; i<=count; ++i) if (profile(i)->key==key) {last=i;return i+1;}
     }
     return 0;
 }
 
 /* Never accept card-supplied addresses, matrix sizes or executable data.
  * A zero count until publication also keeps the UI from reading a partial bank. */
+static const u16 node[24]={2000,7983,13513,19673,23125,23441,23613,24563,25913,28125,
+    29563,32925,34735,41233,51291,55819,57555,57679,59749,59885,60365,62165,62259,64843};
 static int valid(const struct profile *p) {
-    static const u16 node[24]={2000,7983,13513,19673,23125,23441,23613,24563,25913,28125,
-        29563,32925,34735,41233,51291,55819,57555,57679,59749,59885,60365,62165,62259,64843};
     if ((p->key>>24)!=0x6Cu || p->mode!=40 || p->matrices || p->black || p->matrix || p->gamma) return 0;
     int last=-1;
     for (int i=0; i<24; ++i) {
@@ -123,17 +131,41 @@ u32 lut_set(u32 v) {
     if (i<=loaded) { MARK=profile(i)->key; return 0; }
     return ((u32 (*)(u32))0x015E1010u)(v);
 }
+static int clamp(int n,int lo,int hi) {return n<lo?lo:n>hi?hi:n;}
+
+/* CEQ angles are atan2(Cr,Cb), not RGB hue. Q5 coordinates between the
+ * R,O,Y,G,C,B,M anchors at 109,139,171,232,289,351,412 degrees, wrapping to R. */
+static void grade_nodes(u8 *out,const signed char *g) {
+    static const u8 sector[]={171,188,205,0,19,21,22,28,35,48,56,69,75,93,124,137,142,143,148,149,150,155,155,163};
+    int next=65536;
+    for(int i=23;i>=0;i--) {
+        int a=sector[i]>>5,b=a==COLORS-1?0:a+1,w=sector[i]&31;
+        int adj[3];
+        for(int k=0;k<3;k++) adj[k]=g[3*a+k]*(32-w)+g[3*b+k]*w;
+        u8 *p=out+3*i;
+        p[0]=clamp(p[0]*(1600+adj[2])/1600,0,255);
+        p[1]=clamp(p[1]*(640+adj[1])*(20+g[ALL_SAT])/12800,0,255);
+        /* One turn code is 45/256 degrees. Limit against the next actual
+         * node, including the closely spaced turns at the end of the ring. */
+        int high=(next-1-node[i])>>5;
+        int low=-((int)node[i]>>5);
+        int turn=clamp((signed char)p[2]+adj[0]*8/45,low < -128?-128:low,high>127?127:high);
+        p[2]=turn;next=node[i]+32*turn;
+    }
+}
+
 /* Two private records in the retired strip. Publish only complete blends. */
-static u32 blend(const struct profile *p,u32 r) {
-    if(!r || (u32)p==PRIMARY) return (u32)p;
+static u32 blend(const struct profile *p,const signed char *g) {
     u32 base=lut_live==0x15faa18u?0x15faab0u:0x15faa18u;
     u8 *out=(u8 *)(VIEW+base);
     for(int j=0;j<112;j++) out[j]=((const u8 *)p)[j];
+    grade_nodes(out,g);
+    int strength=20+g[MIX];
     for(int j=0;j<89;j++) {
         int hue=j<72 && j%3==2;
         int neutral=hue?0:j==88?127:128;
-        int value=hue?(signed char)p->rec[j]:p->rec[j];
-        out[j]=neutral+(value-neutral)*(int)(20-r)/20;
+        int value=hue?(signed char)out[j]:out[j];
+        out[j]=neutral+(value-neutral)*strength/20;
     }
     int sum=0;
     for(int j=72;j<88;j++) sum+=out[j]+out[j+1];
@@ -148,8 +180,23 @@ static u32 blend(const struct profile *p,u32 r) {
     return base;
 }
 __attribute__((used)) static u32 lut_resolve(void) {
+    static u32 last_slot,last_rev;
     u32 n=chosen();
-    if (n) lut_live=blend(profile(n-1),reduction);
+    if(n) {
+        const struct profile *p=profile(n-1);
+        if(n>=2 && (edited&(1u<<(n-2)))) {
+            /* The ISP asks repeatedly. Do not rebuild a live record until
+             * the slot or its committed settings change. Never block here. */
+            u32 stamp=grade_rev;
+            if(n!=last_slot || stamp!=last_rev) {
+                Grade snapshot;
+                for(int i=0;i<TUNES;i++) snapshot[i]=grades[n-2][i];
+                if(stamp!=grade_rev) {last_slot=0;lut_live=(u32)p;return n;}
+                lut_live=blend(p,snapshot);
+                last_slot=n;last_rev=stamp;
+            }
+        } else {last_slot=0;lut_live=(u32)p;}
+    }
     return n;
 }
 /* ISP setup depends on scratch values below its stack. Only use registers
@@ -172,7 +219,7 @@ static void action_tick(void);
 __attribute__((noinline)) void lut_tick(void) {
     ev_tick();
     if(pending_mix || pending_video) action_tick();
-    if (PAGE_NOW!=PHOTO_PAGE || MOVIE) {
+    if (PAGE_NOW!=PHOTO_PAGE || MOVIE || (drawer==2 && chosen()<2)) {
         dial_selected=hud_down=painted=drawer=0;
     }
     if (second) {
@@ -232,8 +279,7 @@ __asm__(
 extern void osd_fill_rows(volatile u8 *,u32,u32,u8);
 static void rect(volatile u8 *fb,u32 x,u32 y,u32 w,u32 h,u8 color) {
     if(x>=720 || y>=480 || w>720-x || h>480-y) return;
-    if(w>=16) {osd_fill_rows(fb+y*720+x,w,h,color);return;}
-    for (u32 j=0;j<h;++j) for(u32 k=0;k<w;++k) fb[(y+j)*720+x+k]=color;
+    osd_fill_rows(fb+y*720+x,w,h,color);
 }
 static void label(volatile u8 *fb,u32 x,u32 y,u32 i) {
     const u8 *data=i==99?(const u8 *)0x15fa5b0u:(const u8 *)profile(i)+132;
@@ -390,18 +436,23 @@ void hud_zoom_window(u16 *p) {
     if(PAGE_NOW!=PHOTO_PAGE || MOVIE) ((void (*)(u16 *))0x15faf70u)(p);
 }
 static const u16 boxes[]={60,190,325,460,625};
+enum { BOTTOM_TEXT=447, BOX_TOP=BOTTOM_TEXT-9, BOX_HEIGHT=40, TOUCH_TOP=416 };
 static u32 field(int x,int y) {
     if((u32)y<58 && (u32)x-520<54) return 11;
     if((u32)y<58 && (u32)x-226<42) return 9;
     if((u32)y<58 && (u32)x-316<82) return 10;
     if((u32)y<60 && (u32)x-398<122) return x>=458?8:y<30?6:7;
-    if((u32)y-400<80) for(u32 i=0;i<4;i++)
+    if((u32)y-TOUCH_TOP<480-TOUCH_TOP) for(u32 i=0;i<4;i++)
         if(x>=boxes[i] && x<boxes[i+1]) return i+2;
     return 0;
 }
 
 extern u32 get_prop(u32);
 extern void hud_text(int,int,const char *,int,int);
+extern void hud_label(volatile u8 *,int,int,const char *,int);
+static void bottom_text(int x,const char *s,int end) {
+    hud_text(x,BOTTOM_TEXT,s,end,0);
+}
 static volatile u32 pending_until,revision;
 static u32 ev_last,ev_live,ev_mode,ev_dirty;
 static int ev_index(void) {
@@ -439,10 +490,10 @@ static void ev_step(u32 delta) {
 }
 static void ev_text(void) {
     int i=ev_index();
-    if(i<0) {hud_text(376,437,"--",455,1);return;}
+    if(i<0) {bottom_text(376,"--",455);return;}
     int n=i<15?15-i:i-15;
     char s[]={i<15?'-':'+','0'+n/3,'.',"037"[n%3],0};
-    hud_text(376,437,n?s:s+1,455,1);
+    bottom_text(376,n?s:s+1,455);
 }
 static int can_change(u32 prop,u32 value) {
     return ((int (*)(u32,u32))0x1597ecu)(prop,value)!=0;
@@ -494,10 +545,54 @@ static void photo_step(u32 f,u32 delta) {
     }
 }
 
-static void adjust_mix(u32 delta) {
-    u32 r=(pending_mix?pending_mix-1:reduction)-delta;
-    if(r>20 || chosen()<2 || !strip_ok()) return;
-    pending_mix=r+1;mix_time=now_ms();revision++;
+enum { POP_W=352, POP_X=720-POP_W, POP_Y=72, POP_H=344, STEP=48, QUIET_MS=150,
+       RESET=26, DONE=27, COLOR=28, ROW=COLOR+COLORS, GRADE_DIAL=12 };
+/* Fill exactly one pillar of the centered 4:3 preview. Only the hit area extends inward. */
+enum { TAB_W=(720-480*4/3)/2, TAB_H=80, SLOPE=12, TAB_BG=0x35,
+       FILTER_Y=120, DATE_Y=240, DATE_X=632, HIT_W=72, HIT_H=96, RELEASE_PAD=10 };
+_Static_assert(FILTER_Y+HIT_H/2<=168 && FILTER_Y-HIT_H/2>=60, "filter overlaps DATE or HUD");
+static int tab_hit(int x,int y,int edge,int cy,int pad) {
+    return (u32)x-(edge-HIT_W-pad)<(u32)(HIT_W+pad) &&
+           (u32)y-(cy-HIT_H/2-pad)<(u32)(HIT_H+2*pad);
+}
+static int tune_index(int row) {return row<3?(int)channel*3+row:ALL_SAT+row-3;}
+
+static void adjust_mix(int delta) {
+    u32 n=chosen();
+    if(n<2 || !strip_ok()) return;
+    signed char *old=pending_mix==n?draft:grades[n-2];
+    int k=tune_index(control);
+    int v=old[k]+delta;
+    if(delta && (v < (control==2?-15:-20) || v > (control==2?15:control==4?0:20))) return;
+    pending_mix=0;
+    for(int j=0;j<TUNES;j++) draft[j]=delta?old[j]:0;
+    if(delta) draft[k]=v;
+    mix_time=now_ms();pending_mix=n;revision++;
+}
+
+static u32 popup_hit(int x,int y) {
+    x-=POP_X;y-=POP_Y;
+    if((u32)x>=POP_W || (u32)y>=POP_H) return 0;
+    if(y<STEP) return x>=276?DONE:x>=156?RESET:25;
+    x-=8;
+    if((u32)x>=STEP*COLORS || y>=7*STEP) return 25;
+    if(y<2*STEP) return COLOR+x/STEP;
+    return ROW+3*(y/STEP-2)+(x<124?1:x<180?0:x<280?1:2);
+}
+static void popup_tap(u32 hit) {
+    if(hit==DONE) {
+        if(pending_mix) mix_time=now_ms()-QUIET_MS;
+        drawer=dial_selected=0;return;
+    }
+    dial_selected=GRADE_DIAL;
+    if(hit==RESET) adjust_mix(0);
+    if(hit>=COLOR && hit<ROW) {channel=hit-COLOR;if(control>2) control=0;}
+    if(hit>=ROW) {
+        control=(hit-ROW)/3;
+        int d=(int)((hit-ROW)%3)-1;
+        if(d) adjust_mix(d);
+    }
+    revision++;
 }
 /* Review flags can outlive automatic playback. Use the live HUD and shutter state. */
 static void action_tick(void) {
@@ -509,14 +604,27 @@ static void action_tick(void) {
         apply_setting(0x66,v);
         return;
     }
-    u32 r=pending_mix-1;
+    u32 n=pending_mix;
     /* Show dial steps immediately, but only rebuild the ISP after a quiet interval. */
-    u32 age=now_ms()-mix_time;
-    if(age<150) return;
-    if(age>1500 || r==reduction || chosen()<2 || !strip_ok()) {pending_mix=0;revision++;return;}
+    u32 stamp=mix_time,age=now_ms()-stamp;
+    if(age<QUIET_MS) return;
+    if(age>1500 || n<2 || n!=chosen() || !strip_ok()) {pending_mix=0;revision++;return;}
     if(MEM32(0xc14098a0u) || !MEM8(0xc09b7ee8u) || !painted) return;
     u32 s=slot_now();if(s>4) return;
-    pending_mix=0;reduction=r;revision++;
+    signed char *g=grades[n-2];
+    /* Keep the transfer from input to the periodic task short. Firmware
+     * calls and any expensive colour math stay outside the critical section. */
+    dis_dsp();
+    if(n!=pending_mix || stamp!=mix_time || MARK!=profile(n-1)->key) {ena_dsp();return;}
+    int changed=0,any=0;
+    for(int i=0;i<TUNES;i++) {
+        changed|=g[i]!=draft[i];any|=draft[i];g[i]=draft[i];
+    }
+    pending_mix=0;
+    if(any) edited|=1u<<(n-2);else edited&=~(1u<<(n-2));
+    if(changed) grade_rev++;
+    ena_dsp();
+    if(!changed) return;
     converter(0x69,s);live_apply(0);
 }
 /* Own the entire gesture: v149 interprets even a stationary release as a step. */
@@ -540,12 +648,15 @@ int lut_input(const u32 *msg,int x,int y) {
     if (id!=0x200C1 && id-0x400D0u>15u) return 0;
     int film=(u32)x-76<150 && (u32)y<58;
     int peak=(u32)x-574<72 && (u32)y<58;
-    u32 side=(u32)x-(drawer==2?586:674)<46 && (u32)y-93<72 && chosen()>1 ? 24 :
-        drawer==2 && (u32)x-632<88 && (u32)y-60<138 ? (y<106?25:y<152?26:27):
-        (u32)x-(drawer==1?586:674)<46 && (u32)y-204<72 ? 21 :
-        drawer==1 && (u32)x-632<88 && (u32)y-168<144 ? (y<240?22:23):0;
+    /* A modal panel owns the whole right edge, including the hidden DATE handle. */
+    int edge=drawer==2?POP_X:720,date_edge=drawer==1?DATE_X:720;
+    u32 side=0;
+    if(tab_hit(x,y,edge,FILTER_Y,0)) side=24;
+    else if(drawer==2) side=popup_hit(x,y);
+    else if(tab_hit(x,y,date_edge,DATE_Y,0)) side=21;
+    else if(drawer==1 && (u32)x-DATE_X<720-DATE_X && (u32)y-168<144) side=y<DATE_Y?22:23;
     if (id==0x400D0) {
-        if(side && hud_visible()) {dial_selected=0;hud_down=side;return 1;}
+        if(side && hud_visible()) {hud_down=side;return 1;}
         if(drawer) {drawer=dial_selected=0;hud_down=3;return 1;}
         u32 target=field(x,y);
         dial_selected=0;
@@ -559,10 +670,23 @@ int lut_input(const u32 *msg,int x,int y) {
         u32 down=hud_down;
         hud_down=0;
         if(down>=21) {
+            /* Accept a missing release point or a small slip into empty space.
+             * A swipe cancels hud_down; never retarget another control. */
+            if(!side && (down==21 || down==24) &&
+               ((!x && !y) || (x==-1 && y==-1) ||
+                tab_hit(x,y,down==24?edge:date_edge,down==24?FILTER_Y:DATE_Y,RELEASE_PAD)))
+                side=down;
             if(down==side && hud_visible()) {
-                if(side==21 || side==24) {u32 d=side==21?1:2;drawer=drawer==d?0:d;}
-                else if(side==26) dial_selected=12;
-                else if(side>=25) adjust_mix(side==25?1:~0u);
+                if(side==24 && drawer!=2 && chosen()<2) {
+                    /* Native looks and M9 use the existing film selector, never a bank index. */
+                    drawer=0;
+                    dial_selected=dial_selected!=1 && strip_ok();
+                } else if(side==21 || side==24) {
+                    u32 d=side==21?1:2;drawer=drawer==d?0:d;
+                    dial_selected=drawer==2?GRADE_DIAL:0;
+                    if(drawer==2) control=4;
+                }
+                else if(side>=25) popup_tap(side);
                 else if(!ROLL() && !MEM32(0xc14098a0u) && !MEM32(0xc1513908u)) {
                     /* v149 label handler: LIVE=0, DATE=1; queues its own save. */
                     if(((u32 (*)(u32))0x15e0cb1u)(side==22)) revision++;
@@ -598,7 +722,7 @@ int lut_input(const u32 *msg,int x,int y) {
             if (delta==1 || delta==~0u) {
                 u32 f=dial_selected;
                 if(f==1) APPLY_INDEX(lut_next(delta==1?1:2));
-                else if(f==12) adjust_mix(0u-delta);
+                else if(f==GRADE_DIAL && drawer==2) adjust_mix(-(int)delta);
                 else if(f==4) ev_step(delta);
                 else if(f==11) focus_step(delta);
                 else if(f>=6 && f<=10) photo_step(f,delta);
@@ -620,7 +744,7 @@ static void number(int x,u32 v,int end,int auto_iso) {
     char s[12];char *p=s+11;*p=0;
     do { *--p='0'+v%10;v/=10; } while(v);
     if(auto_iso) *--p='A';
-    hud_text(x,437,p,end,1);
+    bottom_text(x,p,end);
 }
 static void bars(volatile u8 *p,u32 active) {
     /* Packed into the retired film animation by build_lut_page.py. */
@@ -628,10 +752,12 @@ static void bars(volatile u8 *p,u32 active) {
     const char (*names)[12]=text->names,(*video)[7]=text->video,(*ratio)[5]=text->ratio,(*sizes)[4]=text->sizes;
     u32 i=lut_index(),mode=MEM32(0xC09C3038u),v=get_prop(0x66),fmt=get_prop(8),iso=get_prop(5);
     osd_fill_rows(p,720,60,0x18);
+    /* v149 also dirties the area above the text when leaving review. */
     osd_fill_rows(p+400*720,720,80,0x18);
     if(active>=2 && active<=5) {
         u32 a=boxes[active-2],w=boxes[active-1]-a;
-        rect(p,a,422,w,52,0xea);rect(p,a+3,425,w-6,46,0x18);
+        rect(p,a,BOX_TOP,w,BOX_HEIGHT,0xea);
+        rect(p,a+3,BOX_TOP+3,w-6,BOX_HEIGHT-6,0x18);
     }
     rect(p,7,5,64,50,0xde);
     char letter[]={"APASMPSC"[mode&7],0};
@@ -672,18 +798,19 @@ static void bars(volatile u8 *p,u32 active) {
     rect(p,653,17,54,26,0xdb);rect(p,707,24,5,12,0xdb);rect(p,655,19,50,22,0x18);
     u32 bat=MEM32(0xC14010C4u);
     for(u32 j=0;j<4 && j*25<bat;j++) rect(p,658+12*j,22,9,16,bat<=25?0xde:0xdb);
-    hud_text(13,437,get_prop(16)==0?"[.]":get_prop(16)==1?"( )":"(O)",66,1);
-    hud_text(82,437,"F",100,1);
-    hud_text(100,437,MEM8(0xC1424A2Cu)?(char *)0xC1424A2Cu:"-.-",195,1);
-    hud_text(205,437,MEM8(0xC142496Cu)?(char *)0xC142496Cu:"--",328,1);
-    hud_text(332,437,"EV",374,1);
+    u32 meter=get_prop(16);
+    bottom_text(13,meter==0?"[.]":meter==1?"( )":"(O)",66);
+    bottom_text(82,"F",100);
+    bottom_text(100,MEM8(0xC1424A2Cu)?(char *)0xC1424A2Cu:"-.-",195);
+    bottom_text(205,MEM8(0xC142496Cu)?(char *)0xC142496Cu:"--",328);
+    bottom_text(332,"EV",374);
     ev_text();
-    hud_text(467,437,"ISO",520,1);
+    bottom_text(467,"ISO",520);
     number(iso?522:517,iso && iso<=9?100u<<(iso-1):MEM32(0xC150F9F0u),621,iso==0);
     u32 left=MEM32(0xC1424AFCu);
     if(MEM8(0xC09B7EEAu) && left<=999999u)
         number(708-16*(1+(left>=10)+(left>=100)+(left>=1000)),left>9999?9999:left,719,0);
-    else hud_text(675,437,"--",718,1);
+    else bottom_text(675,"--",718);
 }
 
 /* Extend the original photo renderer's dirty mask before it locks OSD. */
@@ -696,8 +823,10 @@ __attribute__((used)) static u32 hud_changed(void) {
     if(!state) {painted=0;return 0;}
     /* Capture review can clear layer 1 without changing the photo snapshot.
        Check the solid corner of the mode badge before skipping the commit. */
+    u32 d=drawer;
     return state!=painted || MEM8(0x43218000u+6*720+8)!=0xde ||
-        MEM8(0x43218000u+240*720+(drawer==1?628:716))!=0x16;
+        MEM8(0x43218000u+FILTER_Y*720+(d==2?POP_X:720)-3)!=TAB_BG ||
+        MEM8(0x43218000u+DATE_Y*720+(d==1?DATE_X:720)-3)!=(d==2?0x16:TAB_BG);
 }
 /* Repeat (index 3) may return from review with the old layer flag cleared.
    Rejoin v149's normal checks, snapshot, canvas selection and commit. */
@@ -711,43 +840,96 @@ static int live_canvas(void) {
     return MEM32(0xC09D0628u)==720 && MEM32(0xC09D062Cu)==480 &&
         MEM32(0xc14c3218u)==1 && MEM32(0xc14c3210u)==0x43218000u;
 }
-static void side_panel(volatile u8 *p) {
-    int edge=drawer==2?632:720;
-    if(drawer==2 || (painted&512)) rect(p,586,60,134,138,0x18);
-    else rect(p,678,93,42,72,0x18);
-    if(drawer==1 || (painted&256)) rect(p,586,168,134,144,0x18);
-    if(chosen()>1) {
-        rect(p,edge-42,93,42,72,0x16);
-        for(int j=-14;j<=14;j++) for(int i=-14;i<=14;i++)
-            if(i*i+j*j<190 && (i+8)*(i+8)+(j-9)*(j-9)>28) p[(117+j)*720+edge-21+i]=0xdb;
-        for(int i=0;i<3;i++) rect(p,edge-31+i*7,109+(i==1?0:5),4,4,0x16);
-        for(int i=0;i<18;i++) rect(p,edge-23+i,124-i,3,3,0x16);
-        for(int i=0;i<8;i++) {
-            int x=edge-(drawer==2?26-i:18+i);
-            rect(p,x,140+i,3,3,0xdb);rect(p,x,154-i,3,3,0xdb);
+
+static void popup_draw(volatile u8 *p,u32 slot) {
+    static const u8 ink[]={0xf3,0xdd,0xdc,0x9e,0xea,0xfd,0xff};
+    static const char *const colors[]={"红","橙","黄","绿","青","蓝","洋红"};
+    static const char *const names[]={"色相","饱和度","明度","整体饱和度","滤镜强度"};
+    const signed char *g=pending_mix==slot?draft:grades[slot-2];
+    rect(p,POP_X,POP_Y,POP_W,POP_H,0x16);
+    hud_label(p,POP_X+16,82,"滤镜调色",POP_X+142);
+    hud_label(p,POP_X+194,82,"重置",POP_X+270);
+    rect(p,POP_X+276,82,2,26,0x86);
+    hud_label(p,POP_X+292,82,"确定",POP_X+342);
+    for(int i=0;i<COLORS;i++) {
+        int x=POP_X+8+STEP*i;
+        if(channel==(u32)i) rect(p,x+1,120,46,44,0xdb);
+        rect(p,x+3,122,42,40,0x35);
+        rect(p,x+3,153,42,9,ink[i]);
+        hud_label(p,x+(i==6?2:13),124,colors[i],x+46);
+    }
+    for(int i=0;i<5;i++) {
+        int y=POP_Y+(i+2)*STEP;
+        int v=g[tune_index(i)]*(i==0?1:i==2?2:5)+(i>=3?100:0);
+        int n=v<0?-v:v;
+        char val[6],*s=val+5;*s=0;
+        if(i) *--s='%';
+        do {*--s='0'+n%10;n/=10;} while(n);
+        if(v<0) *--s='-';else if(v && i<3) *--s='+';
+        if(i==3) rect(p,POP_X+12,y-1,328,2,0x86);
+        hud_label(p,POP_X+16,y+11,names[i],POP_X+136);
+        rect(p,POP_X+150,y+22,20,4,0xdb);
+        rect(p,POP_X+306,y+22,20,4,0xdb);rect(p,POP_X+314,y+14,4,20,0xdb);
+        int center=POP_X+238;
+        if(control==(u32)i) {
+            rect(p,center-50,y+3,100,42,0xea);rect(p,center-47,y+6,94,36,0x35);
+        }
+        int half=7*(int)(val+5-s);
+        hud_text(center-half-(i?0:4),y+11,s,center+48,1);
+        if(!i) {
+            rect(p,center-4+half,y+15,7,7,0xdb);
+            rect(p,center-2+half,y+17,3,3,control?0x16:0x35);
         }
     }
-    edge=drawer==1?632:720;
-    rect(p,edge-42,204,42,72,0x16);
-    for(int i=0;i<15;i++) {
-        int x=edge+(drawer==1?-16-i:-30+i);
-        rect(p,x,238-i,5,5,0xdb);rect(p,x,238+i,5,5,0xdb);
+}
+static void side_tab(volatile u8 *p,int edge,int cy,int palette,int open) {
+    int cx=edge-TAB_W/2,top=cy-TAB_H/2;
+    /* The long side touches the screen or drawer. Leave both cut corners transparent. */
+    rect(p,edge-TAB_W,top+SLOPE,TAB_W,TAB_H-2*SLOPE,TAB_BG);
+    for(int i=0;i<SLOPE;i++) {
+        int w=(TAB_W*i+TAB_W/2)/SLOPE;
+        rect(p,edge-w,top+i,w,1,TAB_BG);
+        rect(p,edge-w,top+TAB_H-1-i,w,1,TAB_BG);
     }
-    if(!drawer) return;
-    if(drawer==2) {
-        rect(p,632,60,88,138,0x16);
-        if(dial_selected==12) {rect(p,634,106,84,46,0xea);rect(p,637,109,78,40,0x16);}
-        u32 v=100-(pending_mix?pending_mix-1:reduction)*5;
-        char val[]={'0'+v/100,'0'+v/10%10,'0'+v%10,'%',0};
-        rect(p,664,81,24,4,0xdb);rect(p,674,71,4,24,0xdb);
-        hud_text(v==100?647:v>=10?654:660,114,val+(v<100)+(v<10),719,1);
-        rect(p,664,173,24,4,0xdb);return;
+    if(palette) {
+        int y=cy-12;
+        for(int j=-13;j<=13;j++) for(int i=-13;i<=13;i++)
+            if(i*i+j*j<=176 && (i+8)*(i+8)+(j-9)*(j-9)>28)
+                p[(y+j)*720+cx+i]=0xdb;
+        for(int i=-1;i<=1;i++) rect(p,cx+7*i-2,y-(i?4:9),4,4,TAB_BG);
+        for(int i=0;i<18;i++) rect(p,cx-7+i,y+10-i,3,3,TAB_BG);
+        cy+=17;
     }
+    int h=palette?10:12;
+    for(int i=-h;i<=h;i++) {
+        int dx=h/2-(i<0?-i:i);
+        rect(p,cx-3+(open?dx:-dx),cy+i,6,1,0xdb);
+    }
+}
+static void side_panel(volatile u8 *p) {
+    static u32 last_drawer;
+    u32 slot=chosen();
+    u32 active=drawer;
+    if(active==2 && slot<2) active=0;
+    int edge=active==2?POP_X:720;
+    if(last_drawer==2 && active!=2) {
+        rect(p,POP_X,POP_Y,POP_W,POP_H,0x18);
+        rect(p,POP_X-TAB_W,FILTER_Y-TAB_H/2,TAB_W,TAB_H,0x18);
+    }
+    if(last_drawer==1 && !active) {
+        rect(p,DATE_X,168,720-DATE_X,144,0x18);
+        rect(p,DATE_X-TAB_W,DATE_Y-TAB_H/2,TAB_W,TAB_H,0x18);
+    }
+    last_drawer=active;
+    side_tab(p,edge,FILTER_Y,1,active==2);
+    if(active==2) {popup_draw(p,slot);return;}
+    side_tab(p,active==1?DATE_X:720,DATE_Y,0,active==1);
+    if(!active) return;
     for(int i=0;i<2;i++) {
         int y=168+72*i;
         int enabled=!HDR && !ROLL() && (i || MEM8(0xc1401190u)!=1);
         int on=i?SWITCH!=LOFF:DATE_WORD==DATE_ON;
-        rect(p,632,y,88,71,0x16);
+        rect(p,DATE_X,y,720-DATE_X,72,0x16);
         hud_text(i?653:649,y+5,i?"LIVE":"DATE",718,1);
         rect(p,652,y+38,48,24,!enabled?0x86:on?0x9e:0x57);
         if(enabled) rect(p,on?678:654,y+40,20,20,0xdb);

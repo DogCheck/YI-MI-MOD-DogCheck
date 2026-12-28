@@ -16,7 +16,7 @@
 #include "mta_ui.h"
 #include "mta_wifi.h"
 #ifdef LUT_PAGE
-#include "ext_zh_font_mono.h"
+#include <hud_zh_font.h>
 #else
 #include "ext_zh_font.h"
 #endif
@@ -378,24 +378,31 @@ static const u8 *glyph_data(u32 off) {
 #ifdef LUT_PAGE
 void hud_text(int x,int y,const char *s,int end,int scale) {
     volatile u8 *fb=(volatile u8 *)0x43218000u;
+    /* Scale 0 selects the 5:4 x 4:3 readout font, independent of position. */
+    int big=!scale;
+    if(big) scale=1;
     for(int n=0;n<12 && s[n];n++) {
         const struct zh_glyph *g=find_glyph(s[n]);
-        int big=y==437;
         if(!g || x+g->w*scale+(big?g->w/4:0)>=end) break;
         const u8 *bits=glyph_data(g->off);
         int h=big?(g->h*4+2)/3:g->h,w=big?(g->w*5+3)/4:g->w;
-        for(int r=0;r<h;r++) for(int c=0;c<w;c++) {
-            int k=big?(r*3/4)*g->w+c*4/5:r*g->w+c;
-            if(!((bits[k>>3]>>(k&7))&1)) continue;
-            int py=y+(g->yoff+r)*scale+(big?g->yoff/3-4:0),px=x+c*scale;
-            if((u32)(py-1)>=478 || (u32)(px-1)>=717) continue;
-            volatile u8 *p=fb+py*720+px;
-            if(scale==1) {
-                for(int dy=-720;dy<=720;dy+=720) for(int dx=-1;dx<=2;dx++)
-                    if(p[dy+dx]==0x18) p[dy+dx]=0x16;
+        for(int r=0;r<h;r++) {
+            int py=y+(g->yoff+r)*scale+(big?g->yoff/3-4:0);
+            if((u32)(py-1)>=478) continue;
+            int row=(big?r*3/4:r)*g->w, next=0;
+            for(int c=0;c<w;c++) {
+                int k=row+(big?c*4/5:c),px=x+c*scale;
+                if(!((bits[k>>3]>>(k&7))&1) || (u32)(px-1)>=717) continue;
+                volatile u8 *p=fb+py*720+px;
+                if(scale==1) {
+                    /* Consecutive strokes share three of four outline columns. */
+                    for(int dx=next>px-1?next-px:-1;dx<=2;dx++)
+                        for(int dy=-720;dy<=720;dy+=720)
+                            if(p[dy+dx]==0x18) p[dy+dx]=0x16;
+                    next=px+3;
+                } else p[720]=p[721]=0xdb;
+                p[0]=p[1]=0xdb;
             }
-            p[0]=p[1]=0xdb;
-            if(scale==2) p[720]=p[721]=0xdb;
         }
         x+=g->adv*scale+1+(big?g->adv/4:0);
     }
@@ -413,8 +420,7 @@ static int ext_measure_utf8(const char *s) {
     return w;
 }
 
-static void ext_draw_utf8(int x, int y_top, const char *s, const u8 ramp[3], int max_x) {
-    volatile u8 *fb = g_draw_fb ? g_draw_fb : menu_fb();
+static void draw_utf8_on(volatile u8 *fb, int x, int y_top, const char *s, const u8 ramp[3], int max_x) {
     if (!fb || !s) return;
     const char *p = s;
     int cx = x;
@@ -449,6 +455,16 @@ static void ext_draw_utf8(int x, int y_top, const char *s, const u8 ramp[3], int
         cx += (int)g->adv;
     }
 }
+
+static void ext_draw_utf8(int x, int y_top, const char *s, const u8 ramp[3], int max_x) {
+    draw_utf8_on(g_draw_fb ? g_draw_fb : menu_fb(), x, y_top, s, ramp, max_x);
+}
+
+#ifdef LUT_PAGE
+void hud_label(volatile u8 *fb,int x,int y,const char *s,int end) {
+    draw_utf8_on(fb,x,y,s,k_ramp_white,end);
+}
+#endif
 
 static void draw_row(int row, const char *left, const char *right, const u8 rramp[3]) {
     int y = HDR_H + row * ROW_H;

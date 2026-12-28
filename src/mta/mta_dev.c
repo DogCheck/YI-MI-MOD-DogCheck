@@ -221,12 +221,13 @@ const void *dev_log_ptr(void) { return (const void *)EXT_LOG_BUF; }
 uint32_t dev_log_size(void) { return g_extlog_len; }
 
 int dev_sd_append_log(const char *path, const void *data, uint32_t len) {
-    if (!path || !data || len == 0u) return 0;
+    if (!path || !data || len == 0u || len > 131072u) return 0;
     u32 fh[4] = {0u, 0u, 0u, 0u};
     if (file_open(fh, (char *)path, 3u) != 0)
         return whole_file((char *)path, data, len);
     u32 sz = file_size(fh);
-    if (sz + len > 131072u) { /* 128 KB cap */
+    if (sz == 0xffffffffu) {file_close(fh);return -1;}
+    if (sz > 131072u - len) { /* 128 KB cap */
         file_close(fh);
         return whole_file((char *)path, data, len);
     }
@@ -236,9 +237,11 @@ int dev_sd_append_log(const char *path, const void *data, uint32_t len) {
     fh[2] = 0u;
     if(file_seek(fh, 0u, wres)) {file_close(fh);return -1;}
     wres[0] = wres[1] = 0u;
+    fh[3]=0;
     api_write(fh, data, len, wres);
+    int ok=!(wres[0] & 9u) && fh[3]==len;
     file_close(fh);
-    return (wres[0] & 9u) ? -1 : 1;
+    return ok ? 1 : -1;
 }
 
 static void ext_log_flush_worker(u32 *arg) {
@@ -446,7 +449,7 @@ void dev_diag_tick(void) {
     u32 stamp=now_ms();
     if(!g_extlog_flushing && stamp-trace_ms>=5000u) {
         trace_ms=stamp;
-        dev_log_begin("V32");
+        dev_log_begin("V36");
         dev_log_hex(PAGE_NOW);
         extern u32 lut_selected(void);
         extern volatile u32 dial_selected,drawer;
@@ -1109,7 +1112,12 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
         rsp_str(&p,",\"selected\":");rsp_u32(&p,lut_selected());
         rsp_str(&p,",\"sheet\":");rsp_u32(&p,lut_sheet());
         rsp_str(&p,",\"mode\":");rsp_u32(&p,MEM32(0xC140108Cu));
-        rsp_str(&p,",\"hud\":32,\"ms\":");rsp_u32(&p,now_ms());
+#ifdef STALL_TRIAL
+        rsp_str(&p,",\"hud\":36,\"stall_trial\":1,\"ms\":");
+#else
+        rsp_str(&p,",\"hud\":36,\"stall_trial\":0,\"ms\":");
+#endif
+        rsp_u32(&p,now_ms());
         rsp_str(&p,"}\n");send_text(handle,http_resp,(uint32_t)p,1);return 1;
     }
 #endif

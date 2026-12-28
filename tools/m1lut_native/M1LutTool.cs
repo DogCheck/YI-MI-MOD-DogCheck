@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -105,26 +106,26 @@ namespace M1LutNative
 
         public static Cube3D Read(string path)
         {
-            string text = File.ReadAllText(path, new UTF8Encoding(false, false));
             int size = 0;
             double[] lo = { 0.0, 0.0, 0.0 };
             double[] hi = { 1.0, 1.0, 1.0 };
-            List<double> rows = new List<double>();
-            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-            for (int lineNo = 0; lineNo < lines.Length; lineNo++)
+            double[] rows = null;
+            int used = 0, lineNo = 0;
+            foreach (string raw in File.ReadLines(path, new UTF8Encoding(false, false)))
             {
-                string line = lines[lineNo].Trim();
+                lineNo++;
+                string line = raw.Trim();
                 if (line.Length == 0 || line[0] == '#') continue;
-                if (line.StartsWith("TITLE", StringComparison.OrdinalIgnoreCase)) continue;
                 string[] fields = line.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-                if (fields.Length == 0) continue;
-                string word = fields[0].ToUpperInvariant();
+                string word = char.IsLetter(line[0]) ? fields[0].ToUpperInvariant() : fields[0];
                 if (word == "LUT_3D_SIZE" || word == "LUT_1D_SIZE")
                 {
                     if (fields.Length < 2) throw new FormatException("LUT 尺寸行格式不正确。");
+                    if (size != 0) throw new FormatException("CUBE 中存在多个 LUT 尺寸声明。");
                     size = int.Parse(fields[1], CultureInfo.InvariantCulture);
                     if (word == "LUT_1D_SIZE") throw new FormatException("需要三维 LUT（LUT_3D_SIZE），不支持 1D CUBE。");
                     if (size < 2 || size > 256) throw new FormatException("三维 LUT 尺寸超出范围。");
+                    rows = new double[size * size * size * 3];
                 }
                 else if (word == "DOMAIN_MIN" || word == "DOMAIN_MAX")
                 {
@@ -145,29 +146,31 @@ namespace M1LutNative
                     lo = new double[] { a, a, a };
                     hi = new double[] { b, b, b };
                 }
-                else if (word.Length > 0 && (char.IsDigit(word[0]) || word[0] == '-' || word[0] == '+' || word[0] == '.'))
+                else if (char.IsDigit(line[0]) || line[0] == '-' || line[0] == '+' || line[0] == '.' ||
+                         word == "NAN" || word == "INFINITY")
                 {
-                    if (fields.Length < 3) throw new FormatException("第 " + (lineNo + 1).ToString() + " 行需要三个数值。");
-                    double r, g, b;
-                    if (!double.TryParse(fields[0], NumberStyles.Float, CultureInfo.InvariantCulture, out r) ||
-                        !double.TryParse(fields[1], NumberStyles.Float, CultureInfo.InvariantCulture, out g) ||
-                        !double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out b))
-                        throw new FormatException("第 " + (lineNo + 1).ToString() + " 行包含无效数值。");
-                    if (double.IsNaN(r) || double.IsInfinity(r) || double.IsNaN(g) || double.IsInfinity(g) ||
-                        double.IsNaN(b) || double.IsInfinity(b))
-                        throw new FormatException("CUBE 中包含非有限数值。");
-                    rows.Add(r); rows.Add(g); rows.Add(b);
+                    if (rows == null) throw new FormatException("请先指定 LUT_3D_SIZE。");
+                    if (used == rows.Length) throw new FormatException("CUBE 颜色组数超出声明的尺寸。");
+                    if (fields.Length < 3) throw new FormatException("第 " + lineNo + " 行需要三个数值。");
+                    for (int k = 0; k < 3; k++)
+                    {
+                        double value;
+                        if (!double.TryParse(fields[k], NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+                            double.IsNaN(value) || double.IsInfinity(value))
+                            throw new FormatException("第 " + lineNo + " 行包含无效数值。");
+                        rows[used++] = value;
+                    }
                 }
             }
-            if (size == 0) throw new FormatException("没有 LUT_3D_SIZE：不是有效的三维 CUBE 文件。");
+            if (rows == null) throw new FormatException("没有 LUT_3D_SIZE：不是有效的三维 CUBE 文件。");
             for (int k = 0; k < 3; k++)
             {
-                if (hi[k] <= lo[k]) throw new FormatException("DOMAIN_MAX 必须大于 DOMAIN_MIN。");
+                if (!(hi[k] > lo[k]) || double.IsInfinity(hi[k] - lo[k]))
+                    throw new FormatException("DOMAIN 范围必须有限，且 DOMAIN_MAX 必须大于 DOMAIN_MIN。");
             }
-            long expected = (long)size * size * size * 3L;
-            if (rows.Count != expected)
-                throw new FormatException("CUBE 应有 " + (expected / 3).ToString() + " 组颜色，实际找到 " + (rows.Count / 3).ToString() + " 组。");
-            return new Cube3D(size, rows.ToArray(), lo, hi);
+            if (used != rows.Length)
+                throw new FormatException("CUBE 应有 " + (rows.Length / 3) + " 组颜色，实际找到 " + (used / 3) + " 组。");
+            return new Cube3D(size, rows, lo, hi);
         }
 
         public void Evaluate(double r, double g, double b, double[] output)
@@ -221,7 +224,8 @@ namespace M1LutNative
         public double Y;
         public double C;
         public double H;
-        public int RingIndex;
+        public int First, Second;
+        public double Fade;
         public double RingFraction;
     }
 
@@ -234,9 +238,8 @@ namespace M1LutNative
         public readonly double[] Sl = new double[SampleCount];
         public readonly double[] Sc = new double[SampleCount];
         public readonly double[] Sh = new double[SampleCount];
-        public readonly double[] Sw = new double[SampleCount];
-        public readonly double[] SwL = new double[SampleCount];
-        public readonly BasePoint[] Base = new BasePoint[SampleCount * FadeCount];
+        public const int DataRows = SampleCount * FadeCount * 4;
+        public readonly double[][] Columns = new double[89][];
     }
 
     internal sealed class LutEngine
@@ -270,24 +273,6 @@ namespace M1LutNative
         private static readonly double[] OutGap = new double[24];
         private static readonly double[] Smooth = { 8.0, 1.5, 2.2 };
         private static readonly double[] Keep = { 1.0, 0.03, 0.03 };
-        private static readonly double[] A0 =
-        {
-            827.0, -330.0, 15.0,
-            -69.0, 570.0, 11.0,
-            28.0, -164.0, 648.0
-        };
-        private static readonly double[] B0 =
-        {
-            827.0, -330.0, 15.0,
-            -39.0, 570.0, -19.0,
-            48.0, -184.0, 648.0
-        };
-        private static readonly double[] Yc = { 1225.0 / 4096.0, 2404.0 / 4096.0, 467.0 / 4096.0 };
-        private static readonly double[] Cc =
-        {
-            -90.0 / 512.0, 360.0 / 512.0,
-            320.0 / 512.0, -42.0 / 512.0
-        };
         private static readonly double[] ClipL =
         {
             872.0 / 4096.0, 1278.0 / 4096.0, 1685.0 / 4096.0, 1530.0 / 4096.0,
@@ -308,12 +293,6 @@ namespace M1LutNative
             31087.0, 36789.0, 42169.0, 45461.0, 49196.0, 52545.0, 58072.0, 63855.0
         };
 
-        private static readonly double[] SampleRgb;
-        private static readonly double[] SampleWeight;
-        private static readonly double[] Gamma;
-        private static readonly double[] StdCurveOut;
-        private static readonly double[] StdCurveChroma;
-        private static readonly double[] StdCurveF;
         private static readonly uint[] CrcTable = BuildCrcTable();
 
         static LutEngine()
@@ -337,23 +316,42 @@ namespace M1LutNative
             for (int i = 0; i < 16; i++)
                 ClipH[i] = ClipH[i] * 360.0 / 65536.0;
 
-            LoadEmbeddedSamples(out SampleRgb, out SampleWeight, out Gamma);
-            StdCurveF = new double[3600];
-            StdCurveOut = new double[3600];
-            StdCurveChroma = new double[3600];
-            for (int i = 0; i < 3600; i++)
+        }
+
+        // Bank loading needs no fitter. Build the camera samples once, on first conversion.
+        private static class Samples
+        {
+            internal static readonly double[] Rgb;
+            internal static readonly double[] Weight;
+            internal static readonly BasePoint[] Base = new BasePoint[FitContext.SampleCount * FitContext.FadeCount];
+
+            static Samples()
             {
-                double f = i * 0.1;
-                StdCurveF[i] = f;
-                int idx; double frac;
-                FindRing(Deg, f, out idx, out frac);
-                int a = RingValueIndex(idx);
-                int b = RingValueIndex(idx + 1);
-                double l = StdL[a] + (StdL[b] - StdL[a]) * frac;
-                double c = StdC[a] + (StdC[b] - StdC[a]) * frac;
-                double t = StdT[a] + (StdT[b] - StdT[a]) * frac;
-                StdCurveChroma[i] = c;
-                StdCurveOut[i] = f + t;
+                LoadEmbeddedSamples(out Rgb, out Weight);
+                double[] xp = new double[10800], fp = new double[10800];
+                for (int i = 0; i < 3600; i++)
+                {
+                    double f = i * 0.1;
+                    int idx; double frac;
+                    FindRing(Deg, f, out idx, out frac);
+                    int a = RingValueIndex(idx), b = RingValueIndex(idx + 1);
+                    double turn = StdT[a] + (StdT[b] - StdT[a]) * frac;
+                    for (int band = 0; band < 3; band++)
+                    {
+                        int k = i + 3600 * band;
+                        xp[k] = f + turn + (band - 1) * 360.0;
+                        fp[k] = f + (band - 1) * 360.0;
+                    }
+                }
+                double sum = 0.0;
+                foreach (double w in Weight) sum += w;
+                for (int i = 0; i < FitContext.SampleCount; i++)
+                {
+                    Weight[i] = Math.Sqrt(Weight[i] / sum / FitContext.FadeCount);
+                    for (int fade = 0; fade < FitContext.FadeCount; fade++)
+                        Base[i * FitContext.FadeCount + fade] = UndoStandard(
+                            Rgb[3 * i], Rgb[3 * i + 1], Rgb[3 * i + 2], fade, xp, fp);
+                }
             }
         }
 
@@ -420,14 +418,7 @@ namespace M1LutNative
             if (files.Count < 1 || files.Count > BankMax) throw new ArgumentException("每次请选择 1～26 个 .cube 文件。");
             if (!string.Equals(Path.GetFileName(outPath), "M1LUT.BIN", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("输出文件名必须是 M1LUT.BIN。");
-            List<byte[]> entries = new List<byte[]>();
-            for (int i = 0; i < files.Count; i++)
-            {
-                if (progress != null) progress(i, files.Count, "正在拟合 " + Path.GetFileName(files[i]));
-                entries.Add(FitFile(files[i]));
-                if (progress != null) progress(i + 1, files.Count, Path.GetFileName(files[i]) + " 已拟合");
-            }
-            byte[] data = BuildBank(entries);
+            byte[] data = BuildBank(FitFiles(files, progress));
             WriteBank(outPath, data, null);
             if (progress != null) progress(files.Count, files.Count, "M1LUT.BIN 已生成");
             return data.Length;
@@ -438,19 +429,13 @@ namespace M1LutNative
             if (files.Count < 1 || files.Count > BankMax) throw new ArgumentException("每次请选择 1～26 个 .cube 文件。");
             if (!string.Equals(Path.GetFileName(outPath), "M1LUT.BIN", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("输出文件名必须是 M1LUT.BIN。");
-            List<byte[]> existing = ReadExistingBank(File.ReadAllBytes(existingPath));
+            List<byte[]> existing = ReadBank(existingPath);
             int remaining = BankMax - existing.Count;
             if (remaining <= 0) throw new ArgumentException("现有色表已有 " + existing.Count.ToString() + " 个 LUT，已达到最多 26 个的上限。");
             if (files.Count > remaining)
                 throw new ArgumentException("现有色表已有 " + existing.Count.ToString() + " 个 LUT，还能添加 " + remaining.ToString() +
                                             " 个；本次选择了 " + files.Count.ToString() + " 个。");
-            List<byte[]> entries = new List<byte[]>();
-            for (int i = 0; i < files.Count; i++)
-            {
-                if (progress != null) progress(i, files.Count, "正在拟合 " + Path.GetFileName(files[i]));
-                entries.Add(FitFile(files[i]));
-                if (progress != null) progress(i + 1, files.Count, Path.GetFileName(files[i]) + " 已拟合");
-            }
+            List<byte[]> entries = FitFiles(files, progress);
             HashSet<uint> keys = new HashSet<uint>();
             foreach (byte[] rec in existing)
             {
@@ -475,12 +460,24 @@ namespace M1LutNative
             List<byte[]> merged = new List<byte[]>(existing);
             merged.AddRange(entries);
             byte[] data = BuildBank(merged);
-            WriteBank(outPath, data, existingPath);
+            bool inplace = string.Equals(Path.GetFullPath(outPath), Path.GetFullPath(existingPath), StringComparison.OrdinalIgnoreCase);
+            WriteBank(outPath, data, inplace ? BuildBank(existing) : null);
             if (progress != null) progress(files.Count, files.Count, "M1LUT.BIN 已更新");
             return data.Length;
         }
 
-        public static List<byte[]> ReadExistingBank(byte[] data)
+        public static List<byte[]> ReadBank(string path)
+        {
+            using (FileStream stream = File.OpenRead(path))
+            using (BinaryReader reader = new BinaryReader(stream))
+            {
+                if (stream.Length > 16 + BankMax * BankProfileSize)
+                    throw new ArgumentException("文件过大，请选择 M1LUT.BIN 色表，不能使用相机模块或固件。");
+                return ReadExistingBank(reader.ReadBytes((int)stream.Length));
+            }
+        }
+
+        private static List<byte[]> ReadExistingBank(byte[] data)
         {
             if (data.Length < 16 + BankProfileSize || (data.Length - 16) % BankProfileSize != 0)
                 throw new ArgumentException("不是有效的 M1LUT.BIN：文件长度不正确。");
@@ -544,9 +541,11 @@ namespace M1LutNative
         {
             if (items.Count < 1 || items.Count > BankMax) throw new ArgumentException("请选择 1～26 个外置色表。");
             HashSet<uint> keys = new HashSet<uint>();
-            foreach (byte[] item in items)
+            for (int i = 0; i < items.Count; i++)
             {
+                byte[] item = items[i];
                 if (item.Length != BankProfileSize) throw new ArgumentException("色表记录长度不正确。");
+                ValidateProfile(item, i);
                 if (!keys.Add(BitConverter.ToUInt32(item, 108))) throw new ArgumentException("重复的 LUT 标识。");
             }
             byte[] data = new byte[16 + items.Count * BankProfileSize];
@@ -562,24 +561,34 @@ namespace M1LutNative
             return data;
         }
 
-        private static void WriteBank(string outPath, byte[] data, string sourceExisting)
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string source, string destination, int flags);
+
+        private static bool MatchesFile(string path, byte[] expected)
+        {
+            using (FileStream stream = File.OpenRead(path))
+            using (BinaryReader reader = new BinaryReader(stream))
+                return stream.Length == expected.Length && BytesEqual(reader.ReadBytes(expected.Length), expected);
+        }
+
+        private static void WriteBank(string outPath, byte[] data, byte[] original)
         {
             string fullOut = Path.GetFullPath(outPath);
             string directory = Path.GetDirectoryName(fullOut);
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-            if (sourceExisting != null && string.Equals(fullOut, Path.GetFullPath(sourceExisting), StringComparison.OrdinalIgnoreCase))
+            if (original != null)
             {
-                string source = Path.GetFullPath(sourceExisting);
+                string source = fullOut;
+                if (!MatchesFile(source, original))
+                    throw new IOException("转换期间原色表已更改，请重新载入后再追加。");
                 string candidate = source + ".bak";
-                byte[] sourceBytes = File.ReadAllBytes(source);
                 if (!File.Exists(candidate))
                 {
                     File.Copy(source, candidate);
                 }
                 else
                 {
-                    byte[] oldBackup = File.ReadAllBytes(candidate);
-                    if (!BytesEqual(oldBackup, sourceBytes))
+                    if (!MatchesFile(candidate, original))
                     {
                         string stem = Path.GetFileNameWithoutExtension(source);
                         string ext = Path.GetExtension(source);
@@ -592,12 +601,18 @@ namespace M1LutNative
                     }
                 }
             }
-            string tmp = fullOut + ".tmp";
+            string tmp = fullOut + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllBytes(tmp, data);
-                if (File.Exists(fullOut)) File.Delete(fullOut);
-                File.Move(tmp, fullOut);
+                using (FileStream stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(data, 0, data.Length);
+                    stream.Flush(true);
+                }
+                // Same-volume rename; never unlink the working bank first.
+                const int ReplaceExisting = 1, WriteThrough = 8;
+                if (!MoveFileEx(tmp, fullOut, ReplaceExisting | WriteThrough))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             }
             finally
             {
@@ -606,11 +621,24 @@ namespace M1LutNative
             }
         }
 
-        private static byte[] FitFile(string path)
+        private static List<byte[]> FitFiles(List<string> files, Action<int, int, string> progress)
+        {
+            FitContext ctx = new FitContext();
+            List<byte[]> entries = new List<byte[]>();
+            for (int i = 0; i < files.Count; i++)
+            {
+                if (progress != null) progress(i, files.Count, "正在拟合 " + Path.GetFileName(files[i]));
+                entries.Add(FitFile(files[i], ctx));
+                if (progress != null) progress(i + 1, files.Count, Path.GetFileName(files[i]) + " 已拟合");
+            }
+            return entries;
+        }
+
+        private static byte[] FitFile(string path, FitContext ctx)
         {
             Cube3D cube = Cube3D.Read(path);
-            FitContext ctx = BuildContext(cube);
             double[] grey = GreyStart(cube);
+            BuildContext(cube, ctx);
             double[] v = Solve(ctx, grey);
             byte[] rec = Quantise(v);
             string name = Path.GetFileNameWithoutExtension(path);
@@ -625,15 +653,13 @@ namespace M1LutNative
             return profile;
         }
 
-        private static FitContext BuildContext(Cube3D cube)
+        private static void BuildContext(Cube3D cube, FitContext ctx)
         {
-            FitContext ctx = new FitContext();
             double[] outColor = new double[3];
-            double weightSum = 0.0;
+            double[] rgb = Samples.Rgb;
             for (int i = 0; i < FitContext.SampleCount; i++)
             {
-                double r = SampleRgb[3 * i], g = SampleRgb[3 * i + 1], b = SampleRgb[3 * i + 2];
-                cube.Evaluate(r, g, b, outColor);
+                cube.Evaluate(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], outColor);
                 double l, aa, bb;
                 ToLab(Clamp(outColor[0], 0.0, 1.0), Clamp(outColor[1], 0.0, 1.0), Clamp(outColor[2], 0.0, 1.0),
                     out l, out aa, out bb);
@@ -645,23 +671,10 @@ namespace M1LutNative
                 ctx.Sl[i] = 1.0 + 0.015 * dl * dl / Math.Sqrt(20.0 + dl * dl);
                 ctx.Sc[i] = 1.0 + 0.045 * chroma;
                 ctx.Sh[i] = 1.0 + 0.015 * chroma;
-                weightSum += SampleWeight[i];
             }
-            for (int i = 0; i < FitContext.SampleCount; i++)
-            {
-                ctx.Sw[i] = Math.Sqrt(SampleWeight[i] / weightSum / FitContext.FadeCount);
-                ctx.SwL[i] = ctx.Sw[i];
-                for (int fade = 0; fade < FitContext.FadeCount; fade++)
-                {
-                    double r = SampleRgb[3 * i], g = SampleRgb[3 * i + 1], b = SampleRgb[3 * i + 2];
-                    BasePoint bp = UndoStandard(r, g, b, fade);
-                    ctx.Base[i * FitContext.FadeCount + fade] = bp;
-                }
-            }
-            return ctx;
         }
 
-        private static BasePoint UndoStandard(double r, double g, double b, int fade)
+        private static BasePoint UndoStandard(double r, double g, double b, int fade, double[] xp, double[] fp)
         {
             double y = 0.299 * r + 0.587 * g + 0.114 * b;
             double cb = 0.564 * (b - y);
@@ -670,15 +683,6 @@ namespace M1LutNative
             double h = Math.Atan2(cr, cb) * RadiansToDegrees;
             if (h < 0.0) h += 360.0;
 
-            double[] xp = new double[10800];
-            double[] fp = new double[10800];
-            for (int k = 0; k < 10800; k++)
-            {
-                int j = k % 3600;
-                int band = k / 3600;
-                xp[k] = StdCurveOut[j] + (band - 1) * 360.0;
-                fp[k] = StdCurveF[j] + (band - 1) * 360.0;
-            }
             double h0 = Interp(h, xp, fp);
             h0 %= 360.0;
             if (h0 < 0.0) h0 += 360.0;
@@ -697,7 +701,7 @@ namespace M1LutNative
             double y0 = Clamp(y / (1.0 + (sl - 1.0) * fadeValue), 0.0, 1.0);
             BasePoint bp;
             bp.Y = y0; bp.C = c0; bp.H = h0;
-            FindRing(Deg, h0, out bp.RingIndex, out bp.RingFraction);
+            bp.First = ia; bp.Second = ib; bp.RingFraction = frac; bp.Fade = fadeValue;
             return bp;
         }
 
@@ -720,6 +724,7 @@ namespace M1LutNative
             double[] p = new double[17];
             for (int i = 0; i < 17; i++) p[i] = Interp(i / 16.0, y, g);
             double p0 = p[0], p16 = p[16];
+            if (!(p16 > p0)) throw new FormatException("此 CUBE 的灰阶没有有效的亮度变化，无法拟合。");
             for (int i = 0; i < 17; i++) p[i] = (p[i] - p0) / (p16 - p0);
 
             double[,] rows = new double[31, 17];
@@ -754,15 +759,15 @@ namespace M1LutNative
                 v[3 * i] = 1.0; v[3 * i + 1] = 1.0; v[3 * i + 2] = 0.0;
             }
             Buffer.BlockCopy(startSlopes, 0, v, 72 * sizeof(double), 17 * sizeof(double));
-            int m = ctx.Want.Length / 3 * FitContext.FadeCount * 4 + 318;
+            int m = FitContext.DataRows + 318;
             double[] r = new double[m];
             v = Limits(v);
             FillCost(ctx, v, r);
             double e = Dot(r, r);
             double mu = 1e-2;
             int n = v.Length;
-            double[][] cols = new double[n][];
-            for (int j = 0; j < n; j++) cols[j] = new double[m];
+            double[][] cols = ctx.Columns;
+            for (int j = 0; j < n; j++) if (cols[j] == null) cols[j] = new double[m];
             double[] h = new double[n * n];
             double[] b = new double[n];
             double[] a = new double[n * n];
@@ -775,30 +780,30 @@ namespace M1LutNative
                 {
                     double[] q = (double[])v.Clone();
                     q[j] += 1e-3;
-                    FillCost(ctx, q, cols[j]);
-                });
-                Parallel.For(0, n * n, delegate(int flat)
-                {
-                    int j = flat / n, k = flat % n;
-                    if (k < j) return;
+                    double[] col = cols[j];
+                    if (j < 72)
+                    {
+                        Array.Copy(r, col, FitContext.DataRows);
+                        FillCost(ctx, q, col, j / 3);
+                    }
+                    else FillCost(ctx, q, col);
                     double sum = 0.0;
-                    double[] cj = cols[j], ck = cols[k];
                     for (int z = 0; z < m; z++)
                     {
-                        double dj = cj[z] - r[z];
-                        double dk = ck[z] - r[z];
-                        sum += dj * dk;
+                        col[z] -= r[z];
+                        sum += col[z] * r[z];
                     }
-                    sum *= 1e6;
-                    h[j * n + k] = sum;
-                    h[k * n + j] = sum;
+                    b[j] = sum * 1000.0;
                 });
                 Parallel.For(0, n, delegate(int j)
                 {
-                    double sum = 0.0;
-                    double[] cj = cols[j];
-                    for (int z = 0; z < m; z++) sum += (cj[z] - r[z]) * r[z];
-                    b[j] = sum * 1000.0;
+                    for (int k = j; k < n; k++)
+                    {
+                        // Non-neighbouring CEQ nodes share only penalty terms.
+                        int gap = k / 3 - j / 3;
+                        int start = k < 72 && gap > 1 && gap < 23 ? FitContext.DataRows : 0;
+                        h[j * n + k] = h[k * n + j] = Dot(cols[j], cols[k], start) * 1e6;
+                    }
                 });
                 bool accepted = false;
                 double eq = e;
@@ -845,7 +850,7 @@ namespace M1LutNative
             return q;
         }
 
-        private static void FillCost(FitContext ctx, double[] v, double[] residual)
+        private static void FillCost(FitContext ctx, double[] v, double[] residual, int changedNode = -1)
         {
             double[] nodeL = new double[24], nodeC = new double[24], nodeT = new double[24];
             for (int i = 0; i < 24; i++)
@@ -861,23 +866,25 @@ namespace M1LutNative
             int pos = 0;
             for (int n = 0; n < FitContext.SampleCount; n++)
             {
+                // All fades of this sample interpolate the same two nodes.
+                int offset = n * FitContext.FadeCount;
+                int ia = Samples.Base[offset].First, ib = Samples.Base[offset].Second;
+                if (changedNode >= 0 && changedNode != ia && changedNode != ib)
+                {
+                    pos += FitContext.FadeCount * 4;
+                    continue;
+                }
                 double wantL = ctx.Want[3 * n], wantA = ctx.Want[3 * n + 1], wantB = ctx.Want[3 * n + 2];
                 double ux = ctx.U[2 * n], uy = ctx.U[2 * n + 1];
-                double sl = ctx.Sl[n], sc = ctx.Sc[n], sh = ctx.Sh[n], sw = ctx.Sw[n];
+                double sl = ctx.Sl[n], sc = ctx.Sc[n], sh = ctx.Sh[n], sw = Samples.Weight[n];
                 for (int fade = 0; fade < FitContext.FadeCount; fade++)
                 {
-                    BasePoint bp = ctx.Base[n * FitContext.FadeCount + fade];
-                    int ia = RingValueIndex(bp.RingIndex), ib = RingValueIndex(bp.RingIndex + 1);
+                    BasePoint bp = Samples.Base[offset + fade];
                     double frac = bp.RingFraction;
                     double tl = nodeL[ia] + (nodeL[ib] - nodeL[ia]) * frac;
                     double tc = nodeC[ia] + (nodeC[ib] - nodeC[ia]) * frac;
                     double tt = nodeT[ia] + (nodeT[ib] - nodeT[ia]) * frac;
-                    double fadeValue;
-                    if (fade == 0) fadeValue = Math.Min(bp.C / 0.0625, 1.0);
-                    else if (fade == 1) fadeValue = Math.Min(bp.C / 0.15, 1.0);
-                    else if (fade == 2) fadeValue = Math.Min(bp.C / 0.25, 1.0);
-                    else fadeValue = Math.Min(bp.C / 0.25, 2.0);
-                    double y = Clamp(bp.Y * (1.0 + (tl - 1.0) * fadeValue), 0.0, 1.0);
+                    double y = Clamp(bp.Y * (1.0 + (tl - 1.0) * bp.Fade), 0.0, 1.0);
                     double x = y * 4095.0 / 256.0;
                     int ci = Math.Min((int)x, 15);
                     double d = x - ci;
@@ -1127,7 +1134,7 @@ namespace M1LutNative
             return table;
         }
 
-        private static void LoadEmbeddedSamples(out double[] rgb, out double[] weight, out double[] gamma)
+        private static void LoadEmbeddedSamples(out double[] rgb, out double[] weight)
         {
             Assembly asm = Assembly.GetExecutingAssembly();
             using (Stream stream = asm.GetManifestResourceStream("samples.npz"))
@@ -1137,10 +1144,9 @@ namespace M1LutNative
                 {
                     rgb = ReadNpy(zip.GetEntry("rgb.npy"));
                     weight = ReadNpy(zip.GetEntry("weight.npy"));
-                    gamma = ReadNpy(zip.GetEntry("gamma.npy"));
                 }
             }
-            if (rgb.Length != FitContext.SampleCount * 3 || weight.Length != FitContext.SampleCount || gamma.Length != 2048)
+            if (rgb.Length != FitContext.SampleCount * 3 || weight.Length != FitContext.SampleCount)
                 throw new InvalidOperationException("内嵌样本数据尺寸不正确。");
         }
 
@@ -1298,10 +1304,10 @@ namespace M1LutNative
             return true;
         }
 
-        private static double Dot(double[] a, double[] b)
+        private static double Dot(double[] a, double[] b, int start = 0)
         {
             double sum = 0.0;
-            for (int i = 0; i < a.Length; i++) sum += a[i] * b[i];
+            for (int i = start; i < a.Length; i++) sum += a[i] * b[i];
             return sum;
         }
 
@@ -1656,9 +1662,7 @@ namespace M1LutNative
         private void LoadBank(string path)
         {
             string full = Path.GetFullPath(path);
-            if (new FileInfo(full).Length > 16 + LutEngine.BankMax * LutEngine.BankProfileSize)
-                throw new ArgumentException("文件过大，请选择 M1LUT.BIN 色表，不能使用相机模块或固件。");
-            int count = LutEngine.ReadExistingBank(File.ReadAllBytes(full)).Count;
+            int count = LutEngine.ReadBank(full).Count;
             if (_bank != null) _list.Items.Remove(_bank);
             _bank = new ListViewItem(new string[] { full, SizeText(full), "已有 " + count + " 个 LUT" });
             _bank.ForeColor = Accent;
@@ -1787,7 +1791,7 @@ namespace M1LutNative
             if (append)
             {
                 existing = _bank.Text;
-                try { existingProfiles = LutEngine.ReadExistingBank(File.ReadAllBytes(existing)); }
+                try { existingProfiles = LutEngine.ReadBank(existing); }
                 catch (Exception ex)
                 {
                     MessageBox.Show(this, ex.Message, "无法读取现有色表", MessageBoxButtons.OK, MessageBoxIcon.Error);

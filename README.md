@@ -4,12 +4,27 @@
 
 ## 取景与胶片
 
-- [取景界面](src/mta/lut_page.c)：点选参数后使用波轮调整，支持多页 LUT、胶片强度、DATE 和 LIVE 控制。
+- [取景界面](src/mta/lut_page.c)：点选参数后使用波轮调整，支持多页 LUT、七色分区调色、整体饱和度、滤镜强度、DATE 和 LIVE 控制。
 - [1/8000 快门](src/mta/shutter.c)：扩展手动快门档位，并修复取景 UI 和自动曝光无法显示或到达高速档的问题。
 - [软件峰值](src/mta/soft_peak.c)：手动对焦辅助，支持颜色和灵敏度调整。构图线和测光标记见 [photo_guides.c](src/mta/photo_guides.c)。
 - [Windows LUT 工具](tools/m1lut_native/M1LutTool.cs)：拖入 `.cube` 或已有 `M1LUT.BIN`，生成或追加色表。更新前请另存备份。
 
 详细操作和实现边界见 [新 UI、多页 LUT 与峰值对焦](docs/FEATURES.md)。第三方工具作者可参考 [M1LUT.BIN 格式说明](docs/LUT_FORMAT.md)。
+
+## V36 取景侧栏
+
+取景页右侧的两个梯形拉手与 4:3 取景黑边等宽，触摸范围大于图形。调色盘常驻，使用标准或内置胶片时，点击可选中顶部胶片名，再用波轮切换。选用外置 LUT 时，点击打开贴右的中文调色弹窗。展开期间，左侧箭头用于收起，DATE/LIVE 不显示也不响应。每个 LUT 单独保留本次开机的调色参数，不会改写色表。[调节范围和构建方式](docs/FEATURES.md#滤镜调色v34)。
+
+V36 还优化了放大对焦时的峰值采样和 Windows 工具的批量转换。转换器会校验已有色表，在原文件上追加时保留备份。相机测试版通过了 69 项离线仿真测试，尚未确认真机触控、成片色彩与长期稳定性。
+
+下表为本次构建的 `M1PLUS.BIN` 参考值，两个版本均使用 `--fast-peaking`。默认版保留卡死重启保护；测试版只用于排查问题，不代表已修复卡死。
+
+| V36 构建 | SHA-256 |
+| --- | --- |
+| 默认版 | `1ACCDB36EA46BE6E0C322D8F80B5037C855CE979E69FC2BB087E4BF6BDB4DE99` |
+| 测试版（额外加 `--stall-trial`） | `1B98547BB644C3514B8D4C30E60D46D73D26A5F3267804D2404E671DF492274A` |
+
+安装前先备份 SD 卡上的 `M1PLUS.BIN` 和 `M1LUT.BIN`，只替换卡根目录的 `M1PLUS.BIN`。不要刷写 `firmware.bin`。正常重启后，可通过 `/lut` 确认 `hud` 为 `36`，`stall_trial` 为 `0`（默认版）或 `1`（测试版）。
 
 ## V33 测试说明
 

@@ -13,7 +13,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_R0
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / 'build' / '7_32plus_mta'
+BUILD = Path(os.getenv('M1_PEAK_BUILD', ROOT / 'build' / '7_32plus_mta'))
 SITE, ALIAS = 0x36306C, 0x40000000
 PARAM, STATE = 0xC14708D0, 0xC14707E0
 PAGE, DIAL, MODE = 0xC09BC0DC, 0xC09C3038, 0xC14696E0

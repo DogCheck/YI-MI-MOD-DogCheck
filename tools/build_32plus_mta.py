@@ -9,11 +9,11 @@ placed BETWEEN orig_main and orig_adrp, with hdr[7] updated to ADRP_OFF!
 
 Memory layout inside PLUSMAX = 0xFD000 (1,036,288 B):
   0x015DA000..0x016325FF  Author's 3.2+ main module (361,984 B, 0x58600)
-  0x01632600..0x01647FFF  Our chained extension (code + rodata + 2bpp ZH font, <= 86.5 KB)
+  0x01632600..0x0164FEFF  Chained extension; LUT builds reserve the tail for data
                           header entry = 0xC1632604, preceded by "3-f3" at 0x01632600
-  0x01648000..0x0169D9E3  Author's untouched "ADRP" overlay (350,692 B, hdr[7]=0x6E000)
-  0x4169DC00..0x4169FFFF  Our .bss (9,216 B, strictly past ADRP end 0x4169D9E4!)
-  0x416A0000..0x416AFFFF  Our MTA scratch RAM (log 16KB + ZIP 16KB + TLS 16KB + EXT.LOG 12KB + OTA 4KB = 64KB, < 0x416B0000)
+  0x0164FF00..0x016A58E3  Author's untouched "ADRP" overlay (350,692 B, hdr[7]=0x75F00)
+  0x416A5900..0x416A77FF  Extension .bss (7,936 B)
+  0x416A7800..0x416AFFFF  MTA scratch RAM (34 KB)
   0x416B0000..0x416D1A4F  Author's upper copy (untouched!)
   0x416D3000..0x416D6FFF  Author's .bss (untouched!)
 
@@ -133,6 +133,7 @@ def main(lut=None):
     if lut is not None:
         defines.update(LUT_PAGE='1', LUT_COLD='__attribute__((noinline))')
         if lut.fast: defines['SP3_FAST']='1'
+        if lut.stall_trial: defines['STALL_TRIAL']='1'
         src.append(ROOT + 'src/mta/lut_page.c')
         syms.update(lut.symbols)
         keep.extend(lut.entries)
@@ -144,7 +145,8 @@ def main(lut=None):
             dict(syms, ext_end=end),
             ram=EXT_BSS, ram_size=EXT_BSS_SZ,
             defines=defines, keep=keep,
-            extra_flags=['-fno-inline-functions'] if lut and lut.fast else [],
+            # Pass size optimization through to Clang; Zig 0.13 maps plain -Oz to -Os.
+            extra_flags=['-I', OUT, '-fno-inline-functions', '-Xclang', '-Oz'] if lut else [],
         )
         if end == EXT_BASE + len(o.data):
             break

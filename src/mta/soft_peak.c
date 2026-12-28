@@ -27,15 +27,22 @@ typedef const volatile u32 *Pixels;
 HOT int left(u32 v) {return (v>>16)&255;}
 HOT int right(u32 v) {return v&255;}
 HOT int mean(u32 v) {return (left(v)+right(v))>>1;}
-HOT int distance(int a,int b) {return a>b?a-b:b-a;}
+HOT int distance(int a,int b) {int d=a-b;return d<0?-d:d;}
 HOT int max2(int a,int b) {return a>b?a:b;}
+
+/* abs(mean(a) - mean(b)). Keep the sum in the high halfword. Under -Oz
+ * Clang otherwise synthesizes two multiplies by 65537 on this ARM core. */
+HOT int contrast(u32 a,u32 b) {
+    u32 x=a&0x00ff00ffu,y=b&0x00ff00ffu;
+    __asm__("add %0,%0,%0,lsl #16\n add %1,%1,%1,lsl #16\n"
+            "mov %0,%0,lsr #17\n subs %0,%0,%1,lsr #17\n rsbmi %0,%0,#0"
+            : "+&r"(x), "+r"(y) : : "cc");
+    return x;
+}
 
 /* Estimate edge concentration on the dominant axis. A broad ramp may
  * span the full tonal range but has no single steep transition. */
-HOT int edge(Pixels p,int floor,int ratio) {
-    u32 a=p[-1],b=p[1],t=p[-2*STRIDE],d=p[2*STRIDE];
-    int x=distance(mean(a),mean(b)),y=distance(mean(t),mean(d));
-    if(max2(x,y)<floor) return 0;
+static int detail(Pixels p,int ratio,int x,int y,u32 a,u32 b,u32 t,u32 d) {
     u32 c=*p;
     int jump,span;
     if(x>=y) {
@@ -50,6 +57,35 @@ HOT int edge(Pixels p,int floor,int ratio) {
         span=max2(y,distance(mean(p[-4*STRIDE]),mean(p[4*STRIDE])));
     }
     return jump*32>=span*ratio;
+}
+
+HOT int edge(Pixels p,int floor,int ratio) {
+    u32 a=p[-1],b=p[1],t=p[-2*STRIDE],d=p[2*STRIDE];
+    int x=contrast(a,b),y=contrast(t,d);
+    if(x<floor && y<floor) return 0;
+    return detail(p,ratio,x,y,a,b,t,d);
+}
+
+/* A source word covers two pixels. Only zoomed rows can reuse a word. */
+static u32 scan_word(Pixels row,u32 pos,u32 step,u32 count,int floor,int ratio) {
+    u32 hits=0;
+    if(step<2048) {
+        for(u32 i=0;i<count;) {
+            u32 sx=pos>>11;
+            int yes=edge(row+sx,floor,ratio);
+            do {
+                if(yes) hits|=1u<<i;
+                pos+=step;i++;
+            } while(i<count && pos>>11==sx);
+        }
+    } else {
+        for(u32 i=0;i<count;i++) {
+            u32 sx=pos>>11;pos+=step;
+            if(edge(row+sx,floor,ratio) ||
+               ((pos>>11)==sx+3 && sx<357 && edge(row+sx+1,floor,ratio))) hits|=1u<<i;
+        }
+    }
+    return hits;
 }
 
 struct window {u32 x,y,w,h,sx,sy,dx,dy;};
@@ -105,24 +141,30 @@ __attribute__((noinline)) static u32 sp_edges(volatile u32 *out,Pixels src,u32 i
         if(first==width) {first=i;origin=pos;}
         last=i+1;
     }
+    /* Magnification can map several cells to the same source sample. Cache
+     * only detection, never the OSD contents or data from another frame. */
+    Pixels last_row=0;
+    u32 words[6];
     for(u32 y=0;y<480;y+=4) {
         Pixels row=0;
         if(src && y-v.y<v.h) {
             u32 sy=(v.sy+(y-v.y)*v.dy)>>10;
             if(sy-4u<472u) row=src+sy*STRIDE;
         }
-        u32 pos=origin;
         for(u32 base=0;base<width;base+=32) {
             u32 hits=0,limit=last<base+32?last:base+32;
-            if(row) for(u32 i=base>first?base:first;i<limit;i++) {
-                u32 sx=pos>>11;pos+=4*v.dx;
-                int yes=edge(row+sx,threshold[level],density[level]);
-                if(!yes && (pos>>11)==sx+3 && sx<357)
-                    yes=edge(row+sx+1,threshold[level],density[level]);
-                if(yes) hits|=1u<<(i-base);
+            if(row && row==last_row) hits=words[base/32];
+            else if(row) {
+                u32 start=base>first?base:first;
+                if(start<limit) {
+                    u32 step=4*v.dx,pos=origin+(start-first)*step;
+                    hits=scan_word(row,pos,step,limit-start,threshold[level],density[level])<<(start-base);
+                }
+                words[base/32]=hits;
             }
             if(hits || previous) n+=merge(out+y*180+base,y/4*6+base/32,hits,tag);
         }
+        last_row=row;
     }
     previous=n?tag:0;
     return n;

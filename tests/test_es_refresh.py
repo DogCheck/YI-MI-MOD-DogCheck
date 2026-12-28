@@ -159,7 +159,8 @@ class TestScreenWait(unittest.TestCase):
         self.put(self.sym['sp_ready'],1); self.put(self.sym['sp_on'],1)
         for dial in range(5):
             self.put(DIAL,dial)
-            for budget,want in [(12,[12]),(18,[18]),(32,[32]),(36,[33,3]),(66,[33,33]),(165,[33]*5)]:
+            for budget,want in [(12,[12]),(18,[18]),(32,[32]),(36,[33,3]),(66,[33,33]),
+                                (133,[33]*4+[1]),(150,[33]*4+[18]),(165,[33]*5),(170,[33]*5)]:
                 self.put(self.sym['sp_wait_ms'],budget)
                 for bits in (2,4):self.assertEqual(self.cycle(bits=bits),want)
         self.put(self.sym['sp_wait_ms'],12)

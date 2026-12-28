@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT.parents[1]
-OUT = PROJECT / "outputs" / "lut_m9_native"
+OUT = Path(os.getenv("M1_NATIVE_OUT", PROJECT / "outputs" / "lut_m9_native"))
 SOURCE = ROOT / "tools" / "m1lut_native" / "M1LutTool.cs"
 SAMPLES = PROJECT / "outputs" / "lut_m9" / "M1_LUT_Converter" / "tools" / "samples.npz"
 ICON = PROJECT / "outputs" / "lut_m9" / "exe_build" / "m1lut.ico"

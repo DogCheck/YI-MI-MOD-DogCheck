@@ -2,21 +2,22 @@
 """Regression checks for the small native M1 LUT converter."""
 from __future__ import annotations
 
+import os
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT.parents[1]
-OUT = PROJECT / "outputs" / "lut_m9_native"
+OUT = Path(os.getenv("M1_NATIVE_OUT", PROJECT / "outputs" / "lut_m9_native"))
 EXE = OUT / "M1LUT转换工具.exe"
 BUILD = ROOT / "tools" / "build_m1lut_native.py"
 KIT = PROJECT / "outputs" / "lut_m9" / "M1_LUT_Converter" / "tools"
 EXAMPLE = PROJECT / "outputs" / "lut_m9" / "tool_qa" / "示例色彩.cube"
-QA = ROOT / "work" / "native_qa"
 MAGIC = 0x3141334C
 PROFILE_SIZE = 352
 
@@ -61,10 +62,11 @@ def validate_bank(path: Path) -> list[bytes]:
 def main() -> None:
     assert BUILD.exists() and EXAMPLE.exists() and KIT.exists()
     subprocess.run([sys.executable, str(BUILD)], cwd=ROOT, check=True)
-    if QA.exists():
-        shutil.rmtree(QA)
-    QA.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(prefix='m1lut_') as tmp:
+        check(Path(tmp))
 
+
+def check(QA: Path) -> None:
     reference = QA / "reference" / "M1LUT.BIN"
     reference.parent.mkdir()
     subprocess.run(
@@ -85,6 +87,29 @@ def main() -> None:
     assert len(ref_profiles) == len(nat_profiles) == 1
     record_diffs = sum(a != b for a, b in zip(ref_profiles[0][:89], nat_profiles[0][:89]))
     assert record_diffs <= 3, record_diffs
+
+    # Exercise different LUTs in one process to catch stale per-fit state.
+    small = QA / "原色.cube"
+    identity = "LUT_3D_SIZE 2\n" + ''.join(f'{i&1} {i>>1&1} {i>>2}\n' for i in range(8))
+    small.write_text(identity, encoding="utf8")
+    batch = QA / "batch" / "M1LUT.BIN"
+    assert run_cli("--out", batch, small, EXAMPLE).returncode == 0
+    batch_profiles = validate_bank(batch)
+    assert batch_profiles[1] == nat_profiles[0]
+    old_exe = os.getenv("M1_NATIVE_REFERENCE")
+    if old_exe:
+        old = QA / "previous" / "M1LUT.BIN"
+        subprocess.run([old_exe, '--cli', '--out', str(old), str(small), str(EXAMPLE)],
+                       cwd=ROOT, check=True, timeout=60)
+        assert old.read_bytes() == batch.read_bytes(), "native outputs changed"
+
+    malformed = QA / '异常.cube'
+    for data in (identity + '0 0 0\n', identity[:-6], identity.replace('1 1 1', 'NaN 1 1'),
+                 'DOMAIN_MAX 1 Infinity 1\n' + identity, 'LUT_3D_SIZE 2\n' + identity,
+                 'LUT_3D_SIZE 2\n' + '0 0 0\n' * 8):
+        malformed.write_text(data, encoding='utf8')
+        assert run_cli('--out', native, malformed).returncode == 1
+        assert validate_bank(native) == nat_profiles
 
     duplicate = QA / "duplicate" / "M1LUT.BIN"
     duplicate.parent.mkdir()
@@ -110,6 +135,20 @@ def main() -> None:
     assert len(validate_bank(inplace)) == 2
     backup = inplace.with_name(inplace.name + ".bak")
     assert backup.exists() and backup.read_bytes() == reference.read_bytes()
+    before = inplace.read_bytes()
+    assert run_cli('--append', inplace, small, '--out', inplace).returncode == 0
+    assert validate_bank(inplace) == appended_profiles + [batch_profiles[0]]
+    assert backup.read_bytes() == reference.read_bytes()
+    assert [p.read_bytes() for p in inplace_dir.glob('M1LUT.bak_*.BIN')] == [before]
+
+    # A locked destination must survive a failed rename, as must other temp files.
+    pending = native.with_name(native.name + '.tmp')
+    pending.write_bytes(b'unrelated')
+    with native.open('rb') as locked:
+        assert run_cli('--out', native, small).returncode == 1
+        assert locked.read() == bank_bytes(nat_profiles)
+    assert pending.read_bytes() == b'unrelated'
+    assert not list(native.parent.glob('M1LUT.BIN.*.tmp'))
 
     corrupt = QA / "corrupt.bin"
     bad = bytearray(reference.read_bytes())
@@ -127,6 +166,9 @@ def main() -> None:
     full.write_bytes(bank_bytes(profiles))
     result = run_cli("--append", full, renamed_cube, "--out", QA / "fullout" / "M1LUT.BIN")
     assert result.returncode == 1
+    full.write_bytes(full.read_bytes() + bytes(PROFILE_SIZE))
+    assert run_cli('--append', full, small, '--out', native).returncode == 1
+    assert validate_bank(native) == nat_profiles
 
     started = time.perf_counter()
     result = subprocess.run([str(EXE), "--smoke-gui"], cwd=ROOT, timeout=10)

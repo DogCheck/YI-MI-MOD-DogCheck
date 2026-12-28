@@ -1,7 +1,7 @@
-param([string]$Bank, [string]$Cube)
+param([string]$Bank, [string]$Cube, [string]$ExePath="$PSScriptRoot/../../../outputs/lut_m9_native/M1LUT转换工具.exe")
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
-$exe = Resolve-Path "$PSScriptRoot/../../../outputs/lut_m9_native/M1LUT转换工具.exe"
+$exe = Resolve-Path -LiteralPath $ExePath
 $a=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
 $t=$a.GetType('M1LutNative.MainForm')
 $f=$t.GetConstructors()[0].Invoke(@([string[]]@(),$false))
@@ -28,5 +28,8 @@ try {
     if(!(field '_run').Enabled -or !(field '_append').Enabled){throw 'cube only failed'}
     drop @($Bank)
     if((field '_list').Items.Count -ne 2){throw 'reverse order failed'}
+    $t.GetMethod('ClearAll',$flags).Invoke($f,@())
+    drop @((Split-Path -LiteralPath $Cube))
+    if(!(field '_run').Enabled -or (field '_list').Items.Count -lt 1){throw 'folder failed'}
     'WinForms drop test passed'
 } finally { $f.Dispose() }

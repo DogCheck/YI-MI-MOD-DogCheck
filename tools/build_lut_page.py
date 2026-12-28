@@ -7,6 +7,16 @@ os.environ['M1_FIRMWARE']=str(Path(b.ORIG_DIR)/'firmware.bin')
 from pack_m1_lut import item, K, name_mask
 import f2image, look_data
 
+def build_hud_font():
+    # Generate the header and the in-module prefix together, outside the source tree.
+    import gen_zh_font as font
+    source=(Path(b.ROOT)/'src/mta/lut_page.c').read_text(encoding='utf8')
+    font.CODEPOINTS=sorted(set(font.CODEPOINTS) | {ord(c) for c in source if '\u4e00'<=c<='\u9fff'})
+    font.mono=True
+    Path(b.OUT).mkdir(parents=True,exist_ok=True)
+    font.OUT_H=str(Path(b.OUT)/'hud_zh_font.h')
+    font.main()
+
 class LutPage:
     symbols=dict(lm_done=0x015E0FFC,lm_next=0x015E0FC4,le_old=0x015DA4B4,le_use=0x015DA4CC,
                  lb_old=0x015DA574,lb_use=0x015DA58C,lg_old=0x015DA5C4,lg_use=0x015DA5DC,
@@ -34,13 +44,20 @@ class LutPage:
         0x015F9388:(0xE59F70B8,'lut_hud',0xEB),
     }
     entries=tuple(sorted({x[1] for x in calls.values()}))
-    def __init__(self,fit,fast=False):
+    def __init__(self,fit,fast=False,stall_trial=False):
         self.fast=fast
+        self.stall_trial=stall_trial
         if fit['source']!='徕卡M9.cube': raise ValueError('Wrong primary profile')
         self.d=item('徕卡M9',fit['B'],True)
         self.gamma=b''.join(struct.pack('<2048H',*look_data.gamma_table(f2image.image().read(a,4096),fit['B']['gamma_slopes'])) for a in (0xC09EF75C,0xC09F075C))
     def install(self,combined,o,orig):
         if hashlib.sha256(orig).hexdigest()!='99a838893d2635713c2570c36df8e3847f59fbac1080806389069c1becc501da':raise ValueError('Require original v149')
+        if self.stall_trial:
+            # Exactly the two V33 monitor branches. Keep the progress counters and logs.
+            for va,expected in ((0x160990a,0xe0b2),(0x1609a6e,0xd800)):
+                off=va-b.PLUS_LOW
+                if struct.unpack_from('<H',combined,off)[0]!=expected:raise ValueError(hex(va))
+                struct.pack_into('<H',combined,off,0x46c0)
         start=0x164D1B0-b.PLUS_LOW;bank=0x164D3F0-b.PLUS_LOW;gamma=0x164DF00-b.PLUS_LOW
         if self.fast:
             # 120 rows of 180 independent stamps, padded to six words.
@@ -119,7 +136,7 @@ class LutPage:
         retire(0x15fb61c,0x15fb680)
         retire(0x160f96c,0x160f9a8)
         retire(0x15f9840,0x15fa26c)
-        font=(Path(__file__).resolve().parents[1]/'src/mta/ext_zh_font_mono.bin').read_bytes()
+        font=(Path(b.OUT)/'hud_zh_font.bin').read_bytes()
         if not 2500<=len(font)<=0x15fa26c-0x15f9840:raise ValueError('font prefix size')
         off=0x15f9840-b.PLUS_LOW
         combined[off:off+len(font)]=font
@@ -138,19 +155,29 @@ class LutPage:
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('cube',type=Path);ap.add_argument('--out',type=Path,required=True)
+    ap.add_argument('cube',type=Path,nargs='?');ap.add_argument('--out',type=Path,required=True)
+    ap.add_argument('--stall-trial',action='store_true',help='opt in to V33 stall behavior (manual recovery may be necessary)')
     ap.add_argument('--fit',type=Path,help='reuse an existing cube2look --front result from this source')
     ap.add_argument('--fast-peaking',action='store_true',help='use SP3; omit for the LUT-only SP2 reference build')
-    a=ap.parse_args();root=a.out.resolve();cube=a.cube.resolve()
-    if cube.name!='徕卡M9.cube' or hashlib.sha256(cube.read_bytes()).hexdigest()!='74b47ede05919f9e73142a420915e7fce6bdc07b36d5df1baf51e2c8cb38c31a':raise ValueError('Unexpected M9 cube')
+    a=ap.parse_args();root=a.out.resolve();cube=a.cube
+    if cube:
+        if cube.name!='徕卡M9.cube' or hashlib.sha256(cube.read_bytes()).hexdigest()!='74b47ede05919f9e73142a420915e7fce6bdc07b36d5df1baf51e2c8cb38c31a':raise ValueError('Unexpected M9 cube')
+    elif not a.fit or hashlib.sha256(a.fit.read_bytes()).hexdigest()!='da6c1c1b9ff729640020c6522b2faa5962562e123b6dd5c6affd38d2ee4ee1e3':
+        ap.error('Supply the original M9 CUBE or the verified V32 --fit file')
     if hashlib.sha256(Path(os.environ['M1_FIRMWARE']).read_bytes()).hexdigest()!='c3fbfc8875e734e68c2e18688a6dd17ddfe3687257bf85c9c72da93ac5a2d84a':raise ValueError('Expected 3.2-f3')
-    if a.fit:fit=json.loads(a.fit.read_text(encoding='utf8'))
+    if a.fit:
+        fit=json.loads(a.fit.read_text(encoding='utf8'))
+        dst=root/'fit'/'徕卡M9.json'
+        if dst.resolve()!=a.fit.resolve():
+            dst.parent.mkdir(parents=True,exist_ok=True)
+            dst.write_bytes(a.fit.read_bytes())
     else:
         fit=dict(source=cube.name,B=K.describe(*K.convert(K.lut.Cube.read(str(cube)),True)))
         (root/'fit').mkdir(parents=True,exist_ok=True)
         (root/'fit'/f'{cube.stem}.json').write_text(json.dumps(fit,indent=2),encoding='utf8')
     b.OUT=str(root/'build')+'/';b.FINAL=str(root/'trial')+'/'
-    b.main(lut=LutPage(fit,a.fast_peaking))
+    build_hud_font()
+    b.main(lut=LutPage(fit,a.fast_peaking,a.stall_trial))
     print('SHA-256',hashlib.sha256((root/'trial/M1PLUS.BIN').read_bytes()).hexdigest())
 
 if __name__=='__main__':main()

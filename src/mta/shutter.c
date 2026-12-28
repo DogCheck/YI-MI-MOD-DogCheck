@@ -215,8 +215,8 @@ static s32 es_screen_wait(u32 id, u32 bits, u32 mode, u32 *events, s32 timeout)
         return SCREEN_WAIT(id, bits, mode, events, timeout);
 
     if (es) ++es_wait_count;
-    for (s32 left = timeout; left > ES_SLICE_MS; ) {
-        s32 slice=ES_SLICE_MS;
+    for (s32 left = timeout; ; ) {
+        s32 slice=left<ES_SLICE_MS?left:ES_SLICE_MS;
 #ifdef SP3_FAST
         /* Never round a short MF deadline up to a full ES slice. The first
          * real key/page event still wins; no spin loop and no fake events. */
@@ -224,7 +224,7 @@ static s32 es_screen_wait(u32 id, u32 bits, u32 mode, u32 *events, s32 timeout)
         if (remaining>0 && remaining<slice) slice=remaining;
 #endif
         s32 rc = SCREEN_WAIT(id, bits, mode, events, slice);
-        if (rc != ES_TIMEOUT) return rc;
+        if (rc != ES_TIMEOUT || slice == left) return rc;
         left -= slice;
         if (!photo_repeat()) return SCREEN_WAIT(id, bits, mode, events, left);
 #ifdef SP3_FAST
@@ -242,7 +242,6 @@ static s32 es_screen_wait(u32 id, u32 bits, u32 mode, u32 *events, s32 timeout)
             return rc;
         }
     }
-    return SCREEN_WAIT(id, bits, mode, events, ES_SLICE_MS);
 }
 
 u32 es_refresh_install(void)
