@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+M1_logs/
+*.log
+*.LOG
+private/
+work/
+outputs/
+*.BIN
+*.bin
+*.exe
+*.zip
