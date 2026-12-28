@@ -5,6 +5,7 @@
 ## 取景与胶片
 
 - [取景界面](src/mta/lut_page.c)：点选参数后使用波轮调整，支持多页 LUT、胶片强度、DATE 和 LIVE 控制。
+- [1/8000 快门](src/mta/shutter.c)：扩展手动快门档位，并修复取景 UI 和自动曝光无法显示或到达高速档的问题。
 - [软件峰值](src/mta/soft_peak.c)：手动对焦辅助，支持颜色和灵敏度调整。构图线和测光标记见 [photo_guides.c](src/mta/photo_guides.c)。
 - [Windows LUT 工具](tools/m1lut_native/M1LutTool.cs)：拖入 `.cube` 或已有 `M1LUT.BIN`，生成或追加色表。更新前请另存备份。
 
