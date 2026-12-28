@@ -134,6 +134,7 @@ def main(lut=None):
         defines.update(LUT_PAGE='1', LUT_COLD='__attribute__((noinline))')
         if lut.fast: defines['SP3_FAST']='1'
         if lut.stall_trial: defines['STALL_TRIAL']='1'
+        if getattr(lut,'isp',None): defines['LUT_ISP_V1']='1'
         src.append(ROOT + 'src/mta/lut_page.c')
         syms.update(lut.symbols)
         keep.extend(lut.entries)

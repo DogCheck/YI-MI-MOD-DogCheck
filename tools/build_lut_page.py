@@ -7,6 +7,8 @@ os.environ['M1_FIRMWARE']=str(Path(b.ORIG_DIR)/'firmware.bin')
 from pack_m1_lut import item, K, name_mask
 import f2image, look_data
 
+ISP_V1='ea24c1f97a845f4d9ab1653b86ba766cec9e4e0c541863928dcf1ebb957d0e6c'
+
 def build_hud_font():
     # Generate the header and the in-module prefix together, outside the source tree.
     import gen_zh_font as font
@@ -19,6 +21,7 @@ def build_hud_font():
 
 class LutPage:
     symbols=dict(lm_done=0x015E0FFC,lm_next=0x015E0FC4,le_old=0x015DA4B4,le_use=0x015DA4CC,
+                 std_record=0x0164D700,le_standard=0x003E686C,
                  lb_old=0x015DA574,lb_use=0x015DA58C,lg_old=0x015DA5C4,lg_use=0x015DA5DC,
                  l_done=0x015F7534,l_swipe_next=0x015F76B0,l_tap_next=0x015F77A4)
     # Patches within the removable v149 module, not in firmware.bin.
@@ -44,12 +47,31 @@ class LutPage:
         0x015F9388:(0xE59F70B8,'lut_hud',0xEB),
     }
     entries=tuple(sorted({x[1] for x in calls.values()}))
-    def __init__(self,fit,fast=False,stall_trial=False):
+    def __init__(self,fit,fast=False,stall_trial=False,isp_image=None):
         self.fast=fast
         self.stall_trial=stall_trial
+        self.isp=None
         if fit['source']!='徕卡M9.cube': raise ValueError('Wrong primary profile')
         self.d=item('徕卡M9',fit['B'],True)
-        self.gamma=b''.join(struct.pack('<2048H',*look_data.gamma_table(f2image.image().read(a,4096),fit['B']['gamma_slopes'])) for a in (0xC09EF75C,0xC09F075C))
+        if not isp_image:
+            self.gamma=b''.join(struct.pack('<2048H',*look_data.gamma_table(f2image.image().read(a,4096),fit['B']['gamma_slopes'])) for a in (0xC09EF75C,0xC09F075C))
+            return
+        if hashlib.sha256(isp_image.read_bytes()).hexdigest()!=ISP_V1:
+            raise ValueError('Expected the full 3.2-f3 ISP v1 image (read-only input)')
+        # The retired M9 gamma pages now contain code and zeroed work RAM.
+        # Never leave a DMA pointer to code, even on a mismatched MAIN.
+        self.d=self.d[:100]+bytes(4)+self.d[104:]
+        bridge=['isp1_bound','isp1_prepare','isp1_eq','isp1_request','isp1_tick','isp1_ceq','isp1_roll','isp1_status','isp1_press']
+        exports=bridge+['isp1_active','isp1_updates']
+        self.isp=b.cc.build([b.ROOT+'src/mta/lut_isp_v1.c'],0x164df00,
+            dict(b.SYMS,ceq_end=0x3e68a8,tone_write=0x41e6e8,le_old=self.symbols['le_old'],std_record=self.symbols['std_record']),
+            ram=0x4164f800,ram_size=0x700,defines={'LUT_ISP_V1':'1'},keep=bridge,extra_flags=['-Xclang','-Oz'])
+        if self.isp.base+len(self.isp.data)>0x164f800 or self.isp.bss[0]!=0x4164f800:
+            raise ValueError('ISP code overlaps work RAM')
+        self.symbols={**self.symbols,**{k:self.isp.sym[k] for k in exports}}
+        self.calls={**self.calls,0x15f88a0:(0xeba8b8f9,'lut_refresh',0xeb)}
+        self.gamma=self.isp.data.ljust(8192,b'\0')
+        print('ISP v1 bridge:',len(self.isp.data),'/ 6400 bytes; RAM:',self.isp.bss[1],'/ 1792 bytes')
     def install(self,combined,o,orig):
         if hashlib.sha256(orig).hexdigest()!='99a838893d2635713c2570c36df8e3847f59fbac1080806389069c1becc501da':raise ValueError('Require original v149')
         if self.stall_trial:
@@ -70,6 +92,10 @@ class LutPage:
         if o.base+len(o.data)>0x164D1B0 or any(combined[start:b.ADRP_OFF]):raise ValueError('LUT region overlap; do not publish')
         assert start+len(self.d)==bank and gamma+len(self.gamma)==b.ADRP_OFF
         combined[start:bank]=self.d;combined[gamma:b.ADRP_OFF]=self.gamma
+        if self.isp:
+            for name in ('layers','refresh','queued','completed','serial','changed_at','pair'):
+                o.sym['isp1_'+name]=self.isp.sym[name]
+            (Path(b.OUT)/'isp1.lst').write_text(b.cc.listing(self.isp),encoding='utf8')
         for va,(expected,name,op) in self.calls.items():
             off=va-b.PLUS_LOW
             if struct.unpack_from('<I',combined,off)[0]!=expected:raise ValueError(f'Unexpected v149 code: {va:x}')
@@ -82,6 +108,16 @@ class LutPage:
         if guides.base+len(guides.data)>0x164d700 or guides.bss[1]:raise ValueError('Guide overlap')
         pos=guides.base-b.PLUS_LOW
         combined[pos:pos+len(guides.data)]=guides.data
+        # Standard uses its actual colour nodes, not an identity LUT. Only the
+        # CEQ reader consumes this record; v149 supplies the eight other looks.
+        standard=K.record(*K.to_units(K.Look())).ljust(112,b'\0')
+        pos=self.symbols['std_record']-b.PLUS_LOW
+        if pos+len(standard)>0x164d780-b.PLUS_LOW or any(combined[pos:pos+len(standard)]):
+            raise ValueError('Standard CEQ record overlap')
+        combined[pos:pos+len(standard)]=standard
+        for i in range(8):
+            mode,key=struct.unpack_from('<II',orig,0x160c3b4-b.PLUS_LOW+i*112+104)
+            if (mode,key)!=(0x29+i,0x324b4f4c+(i<<24)):raise ValueError('Unexpected native look order')
         draw=0xeb000000|((guides.sym['photo_guides']-0x15f92d0)>>2)
         for va,old,new in [(0x15FB614,0xe2400054,0xe3a00000), # no legacy hit
                            (0x15FB618,0xe1a02140,0xe12fff1e),
@@ -158,6 +194,7 @@ def main():
     ap.add_argument('cube',type=Path,nargs='?');ap.add_argument('--out',type=Path,required=True)
     ap.add_argument('--stall-trial',action='store_true',help='opt in to V33 stall behavior (manual recovery may be necessary)')
     ap.add_argument('--fit',type=Path,help='reuse an existing cube2look --front result from this source')
+    ap.add_argument('--isp-f3',type=Path,help='V40 for the full 3.2-f3 ISP v1 image; read only, not distributed')
     ap.add_argument('--fast-peaking',action='store_true',help='use SP3; omit for the LUT-only SP2 reference build')
     a=ap.parse_args();root=a.out.resolve();cube=a.cube
     if cube:
@@ -177,7 +214,7 @@ def main():
         (root/'fit'/f'{cube.stem}.json').write_text(json.dumps(fit,indent=2),encoding='utf8')
     b.OUT=str(root/'build')+'/';b.FINAL=str(root/'trial')+'/'
     build_hud_font()
-    b.main(lut=LutPage(fit,a.fast_peaking,a.stall_trial))
+    b.main(lut=LutPage(fit,a.fast_peaking,a.stall_trial,a.isp_f3))
     print('SHA-256',hashlib.sha256((root/'trial/M1PLUS.BIN').read_bytes()).hexdigest())
 
 if __name__=='__main__':main()

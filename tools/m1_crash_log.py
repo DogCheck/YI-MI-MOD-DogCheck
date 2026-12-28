@@ -12,7 +12,7 @@ FIELDS = ('page_ptr lut input_count key0 key1 key2 key3 shutter_ms drawer dial p
 
 def decode(text):
     for line in text.splitlines():
-        match = re.fullmatch(r'\[(\d+)\] V3[2-6] ((?:0x[0-9A-Fa-f]{8}){20})', line)
+        match = re.fullmatch(r'\[(\d+)\] V(?:3[2-9]|40) ((?:0x[0-9A-Fa-f]{8}){20})', line)
         if not match:
             continue
         row = dict(zip(FIELDS, (int(x, 16) for x in match[2].split('0x')[1:])))

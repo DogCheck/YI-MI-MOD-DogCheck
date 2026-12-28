@@ -26,8 +26,8 @@
 /* 0xc00..0x2fff now holds the card bank. Stream ZIP in the former
  * 8-slot bank, aligned inside the gap between M9 and its gamma tables. */
 #define MTA_LOG_MAX   0x0C00u
-#define MTA_ZIP_BUF   0x4164D700u  /* photo guides end before this address */
-#define MTA_ZIP_SIZE  0x0800u
+#define MTA_ZIP_BUF   0x4164D780u  /* reserve 0x164d700..d77f for Standard */
+#define MTA_ZIP_SIZE  0x0780u
 _Static_assert(MTA_ZIP_BUF+MTA_ZIP_SIZE==0x4164DF00u,"ZIP overlaps M9");
 #else
 #define MTA_LOG_MAX   0x1000u

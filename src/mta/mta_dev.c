@@ -6,6 +6,9 @@
 #include "mta_wifi.h"
 #include "mta_crypto.h"
 #include "../module/mod.h"
+#ifdef LUT_ISP_V1
+#include "lut_profile.h"
+#endif
 #ifdef EXT32PLUS
 #include "soft_peak.h"
 #endif
@@ -449,7 +452,11 @@ void dev_diag_tick(void) {
     u32 stamp=now_ms();
     if(!g_extlog_flushing && stamp-trace_ms>=5000u) {
         trace_ms=stamp;
-        dev_log_begin("V36");
+#ifdef LUT_ISP_V1
+        dev_log_begin("V40");
+#else
+        dev_log_begin("V37");
+#endif
         dev_log_hex(PAGE_NOW);
         extern u32 lut_selected(void);
         extern volatile u32 dial_selected,drawer;
@@ -1112,10 +1119,15 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
         rsp_str(&p,",\"selected\":");rsp_u32(&p,lut_selected());
         rsp_str(&p,",\"sheet\":");rsp_u32(&p,lut_sheet());
         rsp_str(&p,",\"mode\":");rsp_u32(&p,MEM32(0xC140108Cu));
-#ifdef STALL_TRIAL
-        rsp_str(&p,",\"hud\":36,\"stall_trial\":1,\"ms\":");
+#ifdef LUT_ISP_V1
+        isp1_status(&p,rsp_str,rsp_u32,sp_source);
 #else
-        rsp_str(&p,",\"hud\":36,\"stall_trial\":0,\"ms\":");
+        rsp_str(&p,",\"hud\":37");
+#endif
+#ifdef STALL_TRIAL
+        rsp_str(&p,",\"stall_trial\":1,\"ms\":");
+#else
+        rsp_str(&p,",\"stall_trial\":0,\"ms\":");
 #endif
         rsp_u32(&p,now_ms());
         rsp_str(&p,"}\n");send_text(handle,http_resp,(uint32_t)p,1);return 1;

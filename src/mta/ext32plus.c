@@ -1456,6 +1456,11 @@ static void patch_br(u32 addr, u32 old_w, u32 op, u32 dst) {
 
 #ifdef LUT_PAGE
 __attribute__((used,noinline)) void lut_bss_begin(void) {
+#ifdef LUT_ISP_V1
+    /* The adapter lives outside EXT_BSS, directly before ADRP. */
+    for (volatile u32 *p = (volatile u32 *)0x4164f800u; p < (volatile u32 *)0x4164ff00u; p++)
+        *p = 0u;
+#endif
     for (volatile u32 *p = (volatile u32 *)EXT_BSS; p < (volatile u32 *)(EXT_BSS + EXT_BSS_SIZE); p++)
         *p = 0u;
 }

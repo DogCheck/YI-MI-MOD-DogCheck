@@ -170,7 +170,7 @@ __attribute__((noinline)) static u32 sp_edges(volatile u32 *out,Pixels src,u32 i
     return n;
 }
 
-static Pixels source(void) {
+Pixels sp_source(void) {
     u32 w=0,h=0;
     frame_size(&w,&h,0);
     if(w!=720 || h!=480 || MEM32(0x30190080u)!=STRIDE) return 0;
@@ -210,7 +210,7 @@ __attribute__((used,noinline)) static void sp_post(u32 fn) {
 #ifdef SP3_FAST
         sp_gap_ms=sp_wait_ms?now-started:0;
 #endif
-        started=now;input=source();
+        started=now;input=sp_source();
         if(!input) reason=4;
     }
     sp_state=reason;sp_wait_ms=0;

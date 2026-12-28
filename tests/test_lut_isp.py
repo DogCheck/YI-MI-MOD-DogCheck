@@ -37,7 +37,7 @@ def firmware():
 
 
 class Camera:
-    def __init__(self, fw, path):
+    def __init__(self, fw, path=None):
         self.m = m = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         for a, size in ((0, 0x1800000), (0xC0900000, 0xE00000), (0x40000000, 0x1800000),
                         (0x20000000, 0x800000), (0x30000000, 0x400000),
@@ -45,14 +45,15 @@ class Camera:
             m.mem_map(a, size)
         for a, data in fw.items():
             m.mem_write(a, data)
-        image = path.read_bytes()
-        for view in (0, 0x40000000, 0xC0000000):
-            m.mem_write(BASE + view, image)
-        # Install only the eleven colour-related branches from the author's own table.
-        for i in range(11):
-            at, old, op, dest = struct.unpack_from('<4I', image, 0x0160C9E4 - BASE + 16*i)
-            assert self.u32(at) == old, f'wrong 3.2-f3 word at {at:#x}'
-            self.put(at, op | (((dest - at - 8) >> 2) & 0xFFFFFF))
+        if path is not None:
+            image = path.read_bytes()
+            for view in (0, 0x40000000, 0xC0000000):
+                m.mem_write(BASE + view, image)
+            # Install only the eleven colour-related branches from the author's own table.
+            for i in range(11):
+                at, old, op, dest = struct.unpack_from('<4I', image, 0x0160C9E4 - BASE + 16*i)
+                assert self.u32(at) == old, f'wrong 3.2-f3 word at {at:#x}'
+                self.put(at, op | (((dest - at - 8) >> 2) & 0xFFFFFF))
         self.put(0x240C00, 0xE12FFF1E)  # no hardware synchronisation, as in t_regs.py
         self.pages = None
         m.hook_add(UC_HOOK_MEM_WRITE, self.write)
@@ -208,6 +209,48 @@ def expected_regs(fit):
     return w
 
 
+def check_native_grades(cam, sym, name):
+    # This emulator maps the uncached view separately. Mirror the publication
+    # performed by dcache_drop before the ISP reads the compact record.
+    def publish(m, pc, size, user):
+        start, end = cam.reg(0), cam.reg(1)
+        assert start in (0x15FAA18, 0x15FAAB0) and end == start + 111
+        m.mem_write(start, bytes(m.mem_read(0x40000000 + start, 112)))
+        m.reg_write(UC_ARM_REG_PC, m.reg_read(UC_ARM_REG_LR))
+
+    drop = sym['dcache_drop']
+    cam.m.hook_add(UC_HOOK_CODE, publish, begin=drop, end=drop)
+    # A red edit may reach its neighbouring colour sectors, not blues, greens,
+    # the tone curve, matrices, gamma, or any unrelated ISP register.
+    allowed = {name(a + 4*i) for i in range(2, 8) for a in (0x3011D0E0, 0x3011D120, 0x3011D160)}
+    red = {name(a + 3*4) for a in (0x3011D0E0, 0x3011D120, 0x3011D160)}
+    for value, mode in zip((0, *range(6, 15)), (0, *PRESETS, 0x28)):
+        key = cam.setter(value)
+        slot = cam.call(sym['grade_slot'], r0=key)
+        cam.call(0x041464, r0=0x69, r1=1)
+        before = [cam.setup(kind, mode, {}) for kind in (0, 1)]
+        cam.m.mem_write(sym['grades'] + (slot - 1)*23, bytes((5, 10, 4)))
+        cam.m.mem_write(sym['edited'] + slot - 1, b'\1')
+        cam.put(sym['grade_rev'], slot)
+        cam.call(0x041464, r0=0x69, r1=1)
+        assert cam.u32(CURRENT) == mode and cam.u32(MARK) == key
+        for kind, (ref, gamma, result) in enumerate(before):
+            io, after_gamma, ret = cam.setup(kind, mode, {})
+            assert (after_gamma, ret) == (gamma, result)
+            assert [w[:2] for w in io] == [w[:2] for w in ref]
+            changed = {name(a) for (a, _, v), (_, _, w) in zip(io, ref) if v != w}
+            assert red <= changed <= allowed, (kind, mode, 'unexpected changes', changed - allowed, red - changed)
+        if mode != 0x28:
+            for addr, value in ((0xC09C3038, 5), (ROLL, 0x52030001)):
+                cam.put(addr, value)
+                assert cam.setup(0, mode, {}) == before[0], 'grade leaked into scene or roll'
+                cam.put(addr, 0)
+        cam.m.mem_write(sym['edited'] + slot - 1, b'\0')
+        cam.call(0x041464, r0=0x69, r1=1)
+        assert cam.setup(0, mode, {}) == before[0], 'reset did not restore original ISP writes'
+    print('[PASS] Standard, eight native films and M9: live and still HSL, original IDs, isolated colour edits and reset')
+
+
 def test_lut_isp():
     if not __debug__:
         raise RuntimeError('Assertions must be enabled; run Python without -O')
@@ -245,6 +288,7 @@ def test_lut_isp():
             for mode in modes:
                 assert new.setup(kind, mode, state) == old.setup(kind, mode, state), (desc, hex(mode), 'SP2 differs')
         print(f'[PASS] kind={kind}: {len(states)} x 97 M9 registers; {len(states)*len(modes)} SP2 traces unchanged')
+    check_native_grades(new, sym, name)
 
 
 if __name__ == '__main__':

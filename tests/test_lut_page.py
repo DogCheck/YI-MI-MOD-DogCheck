@@ -123,7 +123,9 @@ class Page(unittest.TestCase):
         self.assertEqual(self.call(0x15e0f80,0x69,4),0x28)
         self.assertEqual(self.val('lut_live'),0x164d1b0)
         status=T.SoftPeak.status(self,'/lut')
-        self.assertEqual(status['hud'],36)
+        self.assertEqual(status['hud'],40 if 'isp1_bound' in S else 37)
+        if 'isp1_bound' in S:
+            self.assertEqual((status['roll'],status['ceq']),(0,0))
         self.assertEqual((status['v'],status['sheet'],status['selected'],status['entries']),(2,2,1,1))
         self.assertEqual(self.u.mem_read(FB+20*720+350,1)[0],0xE3)
         self.save('selected.png')
@@ -458,10 +460,11 @@ class Page(unittest.TestCase):
             elif pc==0x1609a72:break
         else:self.assertTrue(trial,'missing stall detection')
 
-    def setup_grade(self):
-        self.init_strip(True);self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
+    def setup_grade(self,bank=True):
+        self.init_strip(bank);self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
         self.put(0x41464,0xea000000|((0x15da604-0x4146c)>>2))
-        self.call(S['lut_set'],15);self.assertEqual(self.call(S['lut_selected']),2)
+        self.call(S['lut_set'],15 if bank else 0)
+        self.assertEqual(self.call(S['lut_selected']),2 if bank else 0)
         applied=self.applied=[]
         def apply(u,pc,*args):
             if pc==S['live_apply']:applied.append(self.reduction())
@@ -511,22 +514,87 @@ class Page(unittest.TestCase):
         self.grade_tap(706,240);self.assertEqual(self.val('drawer'),1)
         self.check_tab(screen(),632,240,True);self.check_tab(screen(),720,120,False)
         self.save_viewfinder('date.png',screen())
-        # Even the padded part is tappable. No color bank is present.
+        # Even the padded part opens HSL over DATE without a bank.
         self.grade_tap(675,100)
-        self.assertEqual((self.val('drawer'),self.val('dial_selected')),(0,1))
-        self.assertEqual(screen()[20,77],0xea);self.assertFalse(self.sel)
+        self.assertEqual((self.val('drawer'),self.val('dial_selected')),(2,12))
+        self.check_tab(screen(),368,120,True)
+        self.assertNotEqual(screen()[20,77],0xea);self.assertFalse(self.sel)
+        self.save_viewfinder('standard-hsl.png',screen())
+        self.grade_tap(348,120);self.assertTrue(np.array_equal(screen(),original))
         for i in range(1,11):
+            self.grade_tap(140,24)
+            self.assertEqual(self.val('dial_selected'),1)
             self.hud_msg(0x200c1,delta=1);self.paint()
             self.assertEqual(self.hud_index(),i%10)
             self.assertTrue(np.array_equal(screen()[60:400],original[60:400]))
-            if i==9:
-                self.grade_tap(706,129);self.assertEqual(self.val('dial_selected'),0)
-                self.grade_tap(706,129);self.assertEqual(self.val('dial_selected'),1)
-                self.assertEqual(self.call(S['lut_selected']),1)
+            self.grade_tap(706,129)
+            self.assertEqual((self.val('drawer'),self.val('dial_selected')),(2,12))
+            self.assertEqual(self.hud_index(),i%10)
+            self.grade_tap(348,120)
         self.assertEqual(self.val('pending_mix'),0);self.assertEqual(self.val('edited'),0)
-        self.grade_tap(706,129);self.assertTrue(np.array_equal(screen(),original))
+        self.assertTrue(np.array_equal(screen(),original))
         self.u.mem_write(FB+120*720+717,b'\x18');self.assertEqual(self.call(S['hud_changed']),1)
         self.paint();self.assertTrue(np.array_equal(screen(),original))
+
+    def test_grade_without_bank(self):
+        self.setup_grade(bank=False)
+        native=0x160c3b4
+        raw=bytes(self.u.mem_read(native,8*112))
+        saved={}
+        for value,mode in zip((0,*range(6,15)),(0,41,42,43,44,45,48,46,47,40)):
+            self.call(S['lut_set'],value);self.paint()
+            key=self.word(MARK)
+            self.assertEqual(self.call(0x15e0f80,0x69,1),mode)
+            self.grade_tap(700,120)
+            self.assertEqual(self.val('drawer'),2)
+            self.grade_tap(400,144);self.grade_tap(684,192)
+            self.assertEqual(self.val('dial_selected'),12)
+            p=self.val('lut_live')
+            self.assertIn(p,(0x15faa18,0x15faab0))
+            self.assertEqual((self.word(p+104),self.word(p+108)),(mode,key))
+            ref=0x164d700 if not value else 0x164d1b0 if value==14 else native+112*(mode-41)
+            self.assertNotEqual(self.u.mem_read(p+11,1),self.u.mem_read(ref+11,1))
+            self.assertEqual(self.u.mem_read(p+72,40),self.u.mem_read(ref+72,40))
+            self.grade_tap(606,336);self.hud_msg(0x200c1,delta=1)
+            self.ms+=160;self.call(S['lut_tick'])
+            self.assertEqual(self.word(MARK),key)
+            self.assertEqual(self.call(0x15e0f80,0x69,1),mode)
+            saved[value]=bytes(self.u.mem_read(self.val('lut_live'),112))
+            self.assertLess(saved[value][1],self.u.mem_read(ref+1,1)[0])
+            self.hud_msg(0x10032);self.hud_msg(0x10030);self.paint()
+            self.assertEqual(self.val('drawer'),0)
+            self.assertEqual(self.val('shot_key'),key if value==14 else 0)
+        for value,record in saved.items():
+            self.call(S['lut_set'],value);self.call(S['lut_resolve'])
+            self.assertEqual(self.u.mem_read(self.val('lut_live'),112),record)
+            self.grade_tap(700,120);self.grade_tap(584,94);self.grade_tap(684,94)
+            self.assertEqual(self.val('lut_live'),0x164d1b0 if value==14 else 0)
+        self.assertEqual(self.u.mem_read(native,8*112),raw)
+        self.assertEqual(len(self.applied),30)
+        self.assertFalse(self.sel)
+
+    def test_native_mix_and_cancel(self):
+        self.setup_grade(bank=False)
+        for value in (0,6,14):
+            self.call(S['lut_set'],value);self.call(S['lut_resolve']);self.paint()
+            original=self.val('lut_live')
+            self.grade_tap(700,120)
+            self.assertEqual(self.val('control'),3)
+            self.hud_msg(0x200c1,delta=1)
+            self.hud_msg(0x10030);self.ms+=180;self.call(S['lut_tick'])
+            self.assertEqual(self.val('lut_live'),original)
+            self.grade_tap(700,120);self.grade_tap(528,336)
+            adjusted=bytes(self.u.mem_read(self.val('lut_live'),112))
+            self.grade_tap(606,384)
+            for _ in range(20):self.hud_msg(0x200c1,delta=1)
+            self.ms+=160;self.call(S['lut_tick'])
+            self.assertEqual(self.val('lut_live'),original)
+            for _ in range(20):self.hud_msg(0x200c1,delta=-1)
+            self.ms+=160;self.call(S['lut_tick'])
+            self.assertEqual(self.u.mem_read(self.val('lut_live'),112),adjusted)
+            self.grade_tap(348,120)
+        self.roll=1;self.grade_tap(700,120)
+        self.assertEqual((self.val('drawer'),self.val('dial_selected')),(0,0))
 
     def test_tab_touch_targets(self):
         self.setup_grade()
@@ -565,12 +633,14 @@ class Page(unittest.TestCase):
 
     def test_filter_tab_switch_to_lut(self):
         self.setup_grade();self.call(S['lut_set'],14);self.paint()
-        self.grade_tap(706,129);self.assertEqual(self.val('dial_selected'),1)
+        self.grade_tap(140,24);self.assertEqual(self.val('dial_selected'),1)
         self.hud_msg(0x200c1,delta=1);self.assertEqual(self.call(S['lut_selected']),2)
         self.grade_tap(706,129);self.assertEqual(self.val('drawer'),2)
+        self.hud_msg(0x200c1,delta=1)
         self.call(S['lut_set'],0);self.call(S['lut_tick']);self.paint()
         self.assertEqual((self.val('drawer'),self.val('dial_selected')),(0,0))
         self.grade_tap(706,240);self.assertEqual(self.val('drawer'),1)
+        self.assertEqual(self.val('pending_mix'),0)
         self.assertFalse(self.applied)
 
     def test_strength(self):

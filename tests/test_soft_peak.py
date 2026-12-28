@@ -236,6 +236,50 @@ class SoftPeak(unittest.TestCase):
         self.assertEqual(self.call(SYMS['dev_http_request'], 73, 0x1742000), 1)
         return json.loads(self.response)
 
+    @unittest.skipUnless('isp1_pair' in SYMS,'ISP v1 diagnostic only')
+    def test_meter_and_lines(self):
+        self.assertFalse(self.status('/lut')['isp'])
+        for addr,word in ((0x3e68a4,0xea14f606),(0x3e6da0,0xea14f4d5),(0x3d751c,0x1b1532b7),
+                          (0x92477c,2337|(2072<<16)),(0x924898,22|(3788<<16))):
+            self.put(addr,word)
+        self.u.mem_map(0x30210000,0x3000)
+        self.put(0x30210730,451<<16);self.put(0x30210734,513<<16)
+        self.put(0xc1573f88,0xc0927000>>2);self.put(0x30211170,712)
+        self.put(0xc14697d8,100);self.put(0xc1406890,600)
+        src=np.full((480,360),0x3c505a78,dtype='<u4')
+        self.u.mem_write(FRAME,src.tobytes())
+        clean=self.status('/lut')
+        self.assertEqual((clean['liveY'],clean['lines'],clean['bands']),(100,0,0))
+        self.assertNotIn('pre',clean)
+        msg=0x1740000
+        self.put(msg+8,0x10032)
+        self.call(SYMS['lut_input'],msg,0,0)
+        pair=SYMS['isp1_pair']
+        self.assertEqual(struct.unpack('<8I',self.u.mem_read(pair,32)),(1,100,600,100,451,513,1,712))
+        self.assertNotIn('shot',self.status('/lut'))
+        self.u.mem_write(pair+32,struct.pack('<8I',1,0,200,425,499,1,128,40))
+        for spacing in (8,9):
+            frame=src.copy();frame[::spacing]=0x80ff80ff
+            self.u.mem_write(FRAME,frame.tobytes())
+            d=self.status('/lut')
+            self.assertEqual(d['pre'],[1,100,600,100,451,513,1,712])
+            self.assertEqual(d['shot'],[1,0,200,425,499,1,128,40])
+            self.assertGreaterEqual(d['lines'],21)
+            self.assertEqual(d['bands'],d['lines']-1)
+            self.assertEqual(self.u.mem_read(FRAME,N*2),frame.tobytes())
+        self.u.mem_protect(FRAME,0xa9000,uc.UC_PROT_NONE)
+        for a,v in ((PAGE,0),(0xc1513908,1),(0xc1514764,1),(SYMS['isp1_queued'],1)):
+            old=self.word(a);self.put(a,v)
+            self.assertNotIn('liveY',self.status('/lut'))
+            self.put(a,old)
+        for self.source,self.width in ((FRAME,352),(FRAME+4,720)):
+            d=self.status('/lut')
+            self.assertEqual(d['liveY'],256)
+            self.assertNotIn('lines',d)
+        self.call(SYMS['lut_input'],msg,0,0)
+        self.assertNotIn('shot',self.status('/lut'))
+        self.assertEqual(self.word(pair+4),256)
+
     def test_read_only_status(self):
         before = self.status()
         fast='sp_gap_ms' in SYMS

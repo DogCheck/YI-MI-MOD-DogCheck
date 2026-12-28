@@ -1,12 +1,14 @@
 /* M1 3.2+ v149. Page 4003, paged LUTs. Only the SD module is changed.
- * The baked-in profile has B matrix + both gamma tables. The optional
+ * The baked-in profile has B matrix + gamma (in MAIN on ISP v1). The optional
  * SD bank contains compact, pointer-free A profiles and name bitmaps. */
 #include "../module/mod.h"
 #include "mta_dev.h"
 #include "soft_peak.h"
+#include "lut_profile.h"
 #pragma clang attribute push(__attribute__((noinline)), apply_to=function)
 
 #define PRIMARY 0x0164D1B0u
+#define NATIVE_REC 0x0160C3B4u
 #define BANK    (MTA_RAM+0xc00u)
 #define GAMMA   0x0164DF00u
 #define MARK    MEM32(0xC1411088u)
@@ -22,36 +24,45 @@
 #define NATIVE_INDEX ((u32 (*)(void))0x015F8814u)
 #define APPLY_INDEX ((void (*)(u32))0x015F8840u)
 
-struct profile {
-    u8 rec[89], matrices, pad[2];
-    u32 black, matrix, gamma, mode, key;
-    u16 coeff[10];
-    u8 label[220];   /* 88x20 bitmap. Embedded slot uses an extra 220 bytes. */
-};
 struct bank { u32 magic, count, size, sum; struct profile slots[26]; };
-_Static_assert(sizeof(struct profile)==352 && __builtin_offsetof(struct profile,label)==132, "profile ABI");
 _Static_assert(BANK + sizeof(struct bank) <= MTA_RAM+0x3000u, "bank overlaps TLS");
 _Static_assert(GAMMA+8192==0x0164FF00u, "ADRP boundary");
 static volatile u32 second, loaded;
 volatile u32 dial_selected,drawer;
 static volatile u32 hud_down, painted;
-enum { COLORS=7, ALL_SAT=3*COLORS, MIX=ALL_SAT+1, TUNES=MIX+1 };
-typedef signed char Grade[TUNES];
-/* The bank is immutable after validation. Each external slot owns its edits. */
-static Grade grades[26],draft;
-static u32 edited,channel,control;
+/* One-based edit slots: 1..26 SD, M9, Standard, then v149 in ISP order. */
+enum { SD_SLOTS=26, M9_SLOT=SD_SLOTS+1, STD_SLOT=M9_SLOT+1, GRADE_SLOTS=STD_SLOT+8 };
+static Grade grades[GRADE_SLOTS],draft;
+static u8 edited[GRADE_SLOTS];
+static u32 channel,control,panel_slot;
 static volatile u32 grade_rev;
 static volatile u32 pending_mix,mix_time,pending_video;
 extern void open_peak_settings(void);
-volatile u32 lut_live;
+volatile u32 lut_live,lut_aux;
 extern void converter(u32,u32), live_apply(u32);
 extern u32 slot_now(void);
+
+/* Called from both v149's dial/first page and our paginated grid. Do not
+ * change 015f0994 itself: other settings use it for a full refresh. */
+void lut_refresh(void) {
+#ifdef LUT_ISP_V1
+    if(isp1_bound()) {isp1_request(0);return;}
+#endif
+    u32 one=1;
+    file_job((void (*)(u32 *))0x015F0994u,&one,4);
+}
+
+static void apply_grade(u32 s) {
+#ifdef LUT_ISP_V1
+    if(isp1_bound()) {isp1_request(1);return;}
+#endif
+    converter(0x69,s);live_apply(0);
+}
 
 static const struct profile *profile(u32 i) {
     return i ? &((const struct bank *)(BANK-VIEW))->slots[i-1] : (const struct profile *)PRIMARY;
 }
-static u32 chosen(void) {
-    u32 key = MARK;
+static u32 custom_slot(u32 key) {
     if (key == 0x314C394Du) return 1;
     if ((key>>24)==0x6Cu) {
         static u32 last;
@@ -60,6 +71,20 @@ static u32 chosen(void) {
         for (i=1; i<=count; ++i) if (profile(i)->key==key) {last=i;return i+1;}
     }
     return 0;
+}
+static u32 chosen(void) {return custom_slot(MARK);}
+static const struct profile *grade_base(u32 n) {
+    if(n<=M9_SLOT) return profile(n==M9_SLOT?0:n);
+    if(n==STD_SLOT) return &std_record;
+    /* Native records stop at key; they have no SD label or inline matrix. */
+    return (const struct profile *)(NATIVE_REC+(n-STD_SLOT-1)*112);
+}
+static u32 grade_slot(u32 key) {
+    u32 n=custom_slot(key);
+    if(n) return n==1?M9_SLOT:n-1;
+    u32 i=(key>>24)-0x32u;
+    if(i<8 && grade_base(STD_SLOT+1+i)->key==key) return STD_SLOT+1+i;
+    return STD_SLOT;
 }
 
 /* Never accept card-supplied addresses, matrix sizes or executable data.
@@ -110,10 +135,16 @@ void lut_load_bank(void) {
     dcache_drop(BANK-VIEW,BANK-VIEW+n-1);
     loaded=b->count;
     dev_log_begin("LUT");dev_log_u32(loaded);dev_log_end(0);
-    if (chosen()>1 && PAGE_NOW==PHOTO_PAGE && !MOVIE && MEM8(0xC14C76D2u)==1 && !ROLL()) {
+    if (chosen()<=1) return;
+#ifdef LUT_ISP_V1
+    /* The saved SD key can resolve to Standard before the card loads. Let
+     * the worker wait for the photo page, even if live view is still off. */
+    if(isp1_bound()) {isp1_request(1);return;}
+#endif
+    if (PAGE_NOW==PHOTO_PAGE && !MOVIE && MEM8(0xC14C76D2u)==1 && !ROLL()) {
         u32 s=slot_now();
         if (s<=4 && MEM32(VIEW+0x41464u)==(0xEA000000u|((0x15DA604u-0x4146Cu)>>2))) {
-            converter(0x69,s); live_apply(0);
+            apply_grade(s);
         }
     }
     return;
@@ -135,16 +166,16 @@ static int clamp(int n,int lo,int hi) {return n<lo?lo:n>hi?hi:n;}
 
 /* CEQ angles are atan2(Cr,Cb), not RGB hue. Q5 coordinates between the
  * R,O,Y,G,C,B,M anchors at 109,139,171,232,289,351,412 degrees, wrapping to R. */
-static void grade_nodes(u8 *out,const signed char *g) {
+static void grade_nodes(u8 *out,const signed char *g,int mix) {
     static const u8 sector[]={171,188,205,0,19,21,22,28,35,48,56,69,75,93,124,137,142,143,148,149,150,155,155,163};
     int next=65536;
     for(int i=23;i>=0;i--) {
         int a=sector[i]>>5,b=a==COLORS-1?0:a+1,w=sector[i]&31;
         int adj[3];
-        for(int k=0;k<3;k++) adj[k]=g[3*a+k]*(32-w)+g[3*b+k]*w;
+        for(int k=0;k<3;k++) adj[k]=(g[3*a+k]*(32-w)+g[3*b+k]*w)*mix/20;
         u8 *p=out+3*i;
         p[0]=clamp(p[0]*(1600+adj[2])/1600,0,255);
-        p[1]=clamp(p[1]*(640+adj[1])*(20+g[ALL_SAT])/12800,0,255);
+        p[1]=clamp(p[1]*(640+adj[1])*(400+g[ALL_SAT]*mix)/256000,0,255);
         /* One turn code is 45/256 degrees. Limit against the next actual
          * node, including the closely spaced turns at the end of the ring. */
         int high=(next-1-node[i])>>5;
@@ -154,13 +185,7 @@ static void grade_nodes(u8 *out,const signed char *g) {
     }
 }
 
-/* Two private records in the retired strip. Publish only complete blends. */
-static u32 blend(const struct profile *p,const signed char *g) {
-    u32 base=lut_live==0x15faa18u?0x15faab0u:0x15faa18u;
-    u8 *out=(u8 *)(VIEW+base);
-    for(int j=0;j<112;j++) out[j]=((const u8 *)p)[j];
-    grade_nodes(out,g);
-    int strength=20+g[MIX];
+static void mix_external(u8 *out,int strength) {
     for(int j=0;j<89;j++) {
         int hue=j<72 && j%3==2;
         int neutral=hue?0:j==88?127:128;
@@ -176,28 +201,40 @@ static u32 blend(const struct profile *p,const signed char *g) {
         if(diff<-(int)out[j]) diff=-(int)out[j];
         out[j]+=diff;sum+=diff*weight;
     }
+}
+/* Two private records in the retired strip. Only SD looks fade the entire
+ * table. For built-ins scale the edits, preserving their tone curve and black. */
+static u32 blend(const struct profile *p,const signed char *g,int external) {
+    u32 base=lut_live==0x15faa18u?0x15faab0u:0x15faa18u;
+    u8 *out=(u8 *)(VIEW+base);
+    for(int j=0;j<112;j++) out[j]=((const u8 *)p)[j];
+    int strength=20+g[MIX];
+    grade_nodes(out,g,external?20:strength);
+    if(external && strength<20) mix_external(out,strength);
     dcache_drop(base,base+111);
     return base;
 }
 __attribute__((used)) static u32 lut_resolve(void) {
     static u32 last_slot,last_rev;
-    u32 n=chosen();
-    if(n) {
-        const struct profile *p=profile(n-1);
-        if(n>=2 && (edited&(1u<<(n-2)))) {
-            /* The ISP asks repeatedly. Do not rebuild a live record until
-             * the slot or its committed settings change. Never block here. */
-            u32 stamp=grade_rev;
-            if(n!=last_slot || stamp!=last_rev) {
-                Grade snapshot;
-                for(int i=0;i<TUNES;i++) snapshot[i]=grades[n-2][i];
-                if(stamp!=grade_rev) {last_slot=0;lut_live=(u32)p;return n;}
-                lut_live=blend(p,snapshot);
-                last_slot=n;last_rev=stamp;
-            }
-        } else {last_slot=0;lut_live=(u32)p;}
-    }
-    return n;
+    u32 n=grade_slot(MARK),custom=n<=M9_SLOT;
+    const struct profile *p=grade_base(n);
+#ifdef LUT_ISP_V1
+    if(isp1_prepare(p,grades[n-1],&grade_rev,n<=SD_SLOTS)) return custom;
+#endif
+    u32 live=custom?(u32)p:0;
+    if(edited[n-1]) {
+        u32 stamp=grade_rev;
+        if(n==last_slot && stamp==last_rev) return custom;
+        Grade snapshot;
+        for(int i=0;i<TUNES;i++) snapshot[i]=grades[n-1][i];
+        if(stamp==grade_rev) {
+            live=blend(p,snapshot,n<=SD_SLOTS);
+            last_slot=n;last_rev=stamp;
+        } else last_slot=0;
+    } else last_slot=0;
+    lut_live=live;
+    lut_aux=custom?live:0;
+    return custom; /* Preserve native mode numbers in photos and playback. */
 }
 /* ISP setup depends on scratch values below its stack. Only use registers
  * in all three bridges. Hook the author's existing record readers. */
@@ -205,12 +242,44 @@ __asm__(
     ".text\n.balign 4\n.global lut_mode_v\nlut_mode_v:\n"
     "push {r0-r3,ip,lr}\n bl lut_resolve\n cmp r0,#0\n pop {r0-r3,ip,lr}\n"
     "movne r5,#0x28\n bne lm_done\n mov r0,#7\n b lm_next\n"
-    ".global lut_eq_v\nlut_eq_v:\n mov r0,r8\n cmp r0,#0x28\n bne le_old\n"
-    "ldr ip,=lut_live\n ldr ip,[ip]\n cmp ip,#0\n beq le_old\n b le_use\n"
+    ".global lut_eq_v\nlut_eq_v:\n"
+#ifdef LUT_ISP_V1
+    "ldr ip,=isp1_active\n ldr ip,[ip]\n cmp ip,#0\n bne isp1_eq\n"
+#endif
+    "ldr ip,=lut_live\n ldr ip,[ip]\n cmp ip,#0\n beq 1f\n"
+    "ldr r0,[ip,#104]\n cmp r0,r8\n bne 1f\n cmp r8,#0x28\n beq le_use\n"
+    /* Scene slots and film rolls bypass lut_resolve; ignore stale edits there. */
+    "ldr r0,=0xc09c3038\n ldr r0,[r0]\n cmp r0,#4\n bhi 1f\n"
+    "ldr r0,=0xc1411090\n ldrb r0,[r0,#3]\n cmp r0,#0x52\n beq 1f\n"
+    "cmp r8,#0\n bne le_use\n b lut_standard_v\n"
+    "1: mov r0,r8\n b le_old\n"
+    /* Standard already holds full-precision targets in r7. Only replace the
+     * components changed by HSL. As in v149, the two planes have 16/8 nodes;
+     * r1 walks source hue, followed by target luma, chroma and hue. */
+    "lut_standard_v:\n ldr lr,=std_record\n add r1,r7,#0x9c\n mov r2,#16\n"
+    "2: mov r3,r2\n"
+    "3: ldrb r4,[ip],#1\n ldrb r5,[lr],#1\n cmp r4,r5\n"
+    "lslne r4,r4,#2\n strne r4,[r1,r2,lsl #2]\n"
+    "ldrb r4,[ip],#1\n ldrb r5,[lr],#1\n cmp r4,r5\n"
+    "lslne r4,r4,#5\n strne r4,[r1,r2,lsl #3]\n"
+    "ldrsb r4,[ip],#1\n ldrsb r5,[lr],#1\n cmp r4,r5\n"
+    "ldrne r5,[r1]\n addne r4,r5,r4,lsl #5\n addne r6,r1,r2,lsl #3\n strne r4,[r6,r2,lsl #2]\n"
+    "add r1,r1,#4\n subs r3,r3,#1\n bne 3b\n"
+    "cmp r2,#16\n moveq r2,#8\n addeq r1,r7,#0x1f8\n beq 2b\n b le_standard\n"
     ".global lut_mat_v\nlut_mat_v:\n ldr r0,[r2,#0x44]\n cmp r0,#0x28\n bne lb_old\n"
-    "ldr r3,=lut_live\n ldr r3,[r3]\n cmp r3,#0\n beq lb_old\n b lb_use\n"
+#ifdef LUT_ISP_V1
+    "ldr r3,=isp1_active\n ldr r3,[r3]\n cmp r3,#0\n beq 5f\n"
+    "ldr r3,[r3]\n ldr ip,[r3,#104]\n cmp ip,#0x28\n beq lb_use\n b lb_old\n 5:\n"
+#endif
+    "ldr r3,=lut_aux\n ldr r3,[r3]\n cmp r3,#0\n beq lb_old\n b lb_use\n"
     ".global lut_gamma_v\nlut_gamma_v:\n ldr r0,[r5,#0x44]\n cmp r0,#0x28\n bne lg_old\n"
-    "ldr r0,=lut_live\n ldr r0,[r0]\n cmp r0,#0\n ldrne r0,[r0,#100]\n b lg_use\n"
+#ifdef LUT_ISP_V1
+    /* MAIN v1 uses one immutable M9 table for both highlight selectors. */
+    "ldr r0,=isp1_active\n ldr r0,[r0]\n cmp r0,#0\n beq 6f\n"
+    "ldr r0,[r0]\n ldr ip,=0x164d1b0\n cmp r0,ip\n bne 6f\n"
+    "ldr r0,[r5,#16]\n cmp r0,#5\n ldrne r0,=0xc0927000\n bxne lr\n 6:\n"
+#endif
+    "ldr r0,=lut_aux\n ldr r0,[r0]\n cmp r0,#0\n ldrne r0,[r0,#100]\n b lg_use\n"
     ".ltorg\n"
 );
 
@@ -219,8 +288,12 @@ static void action_tick(void);
 __attribute__((noinline)) void lut_tick(void) {
     ev_tick();
     if(pending_mix || pending_video) action_tick();
-    if (PAGE_NOW!=PHOTO_PAGE || MOVIE || (drawer==2 && chosen()<2)) {
+#ifdef LUT_ISP_V1
+    isp1_tick();
+#endif
+    if (PAGE_NOW!=PHOTO_PAGE || MOVIE || (drawer==2 && panel_slot!=grade_slot(MARK))) {
         dial_selected=hud_down=painted=drawer=0;
+        pending_mix=0;
     }
     if (second) {
         u32 p=PAGE_NOW;
@@ -262,8 +335,7 @@ __attribute__((used)) static int lut_tap(u32 i) {
     /* Same apply + file job as 015F8840; custom -> Standard must not be
      * mistaken for tapping the already selected Standard cell. */
     SELECT(0x69, second ? 14+i : (i?5+i:0),0);
-    u32 one=1;
-    file_job((void (*)(u32 *))0x015F0994u,&one,4);
+    lut_refresh();
     MEM32(0x416D5D9Cu)=0;
     repaint();
     return 1;
@@ -558,9 +630,9 @@ static int tab_hit(int x,int y,int edge,int cy,int pad) {
 static int tune_index(int row) {return row<3?(int)channel*3+row:ALL_SAT+row-3;}
 
 static void adjust_mix(int delta) {
-    u32 n=chosen();
-    if(n<2 || !strip_ok()) return;
-    signed char *old=pending_mix==n?draft:grades[n-2];
+    u32 n=grade_slot(MARK);
+    if(n!=panel_slot || !strip_ok()) return;
+    signed char *old=pending_mix==n?draft:grades[n-1];
     int k=tune_index(control);
     int v=old[k]+delta;
     if(delta && (v < (control==2?-15:-20) || v > (control==2?15:control==4?0:20))) return;
@@ -608,30 +680,37 @@ static void action_tick(void) {
     /* Show dial steps immediately, but only rebuild the ISP after a quiet interval. */
     u32 stamp=mix_time,age=now_ms()-stamp;
     if(age<QUIET_MS) return;
-    if(age>1500 || n<2 || n!=chosen() || !strip_ok()) {pending_mix=0;revision++;return;}
+    u32 key=MARK;
+    if(age>1500 || n!=grade_slot(key) || !strip_ok()) {pending_mix=0;revision++;return;}
     if(MEM32(0xc14098a0u) || !MEM8(0xc09b7ee8u) || !painted) return;
     u32 s=slot_now();if(s>4) return;
-    signed char *g=grades[n-2];
+    signed char *g=grades[n-1];
     /* Keep the transfer from input to the periodic task short. Firmware
      * calls and any expensive colour math stay outside the critical section. */
     dis_dsp();
-    if(n!=pending_mix || stamp!=mix_time || MARK!=profile(n-1)->key) {ena_dsp();return;}
+    if(n!=pending_mix || stamp!=mix_time || MARK!=key) {ena_dsp();return;}
     int changed=0,any=0;
     for(int i=0;i<TUNES;i++) {
-        changed|=g[i]!=draft[i];any|=draft[i];g[i]=draft[i];
+        changed|=g[i]!=draft[i];g[i]=draft[i];
+        if(i!=MIX) any|=draft[i];
     }
     pending_mix=0;
-    if(any) edited|=1u<<(n-2);else edited&=~(1u<<(n-2));
+    edited[n-1]=n<=SD_SLOTS ? (any || g[MIX]) : (any && g[MIX]!=-20);
     if(changed) grade_rev++;
     ena_dsp();
     if(!changed) return;
-    converter(0x69,s);live_apply(0);
+    apply_grade(s);
 }
 /* Own the entire gesture: v149 interprets even a stationary release as a step. */
 int lut_input(const u32 *msg,int x,int y) {
     u32 id=msg[2];
     if(id==0x10030 || id==0x10032) {
-        if(id==0x10032) shot_key=chosen()?MARK:0;
+        if(id==0x10032) {
+            shot_key=chosen()?MARK:0;
+#ifdef LUT_ISP_V1
+            isp1_press(sp_source);
+#endif
+        }
         if(sp_on) revision++;
         dev_log_begin(id==0x10030?"HALF":"SHOT");
         dev_log_u32(sp_frames);
@@ -677,14 +756,14 @@ int lut_input(const u32 *msg,int x,int y) {
                 tab_hit(x,y,down==24?edge:date_edge,down==24?FILTER_Y:DATE_Y,RELEASE_PAD)))
                 side=down;
             if(down==side && hud_visible()) {
-                if(side==24 && drawer!=2 && chosen()<2) {
-                    /* Native looks and M9 use the existing film selector, never a bank index. */
-                    drawer=0;
-                    dial_selected=dial_selected!=1 && strip_ok();
-                } else if(side==21 || side==24) {
+                if(side==21 || side==24) {
+                    if(side==24 && drawer!=2) {
+                        if(!strip_ok()) return 1;
+                        panel_slot=grade_slot(MARK);
+                        control=panel_slot<=SD_SLOTS?4:3;
+                    }
                     u32 d=side==21?1:2;drawer=drawer==d?0:d;
                     dial_selected=drawer==2?GRADE_DIAL:0;
-                    if(drawer==2) control=4;
                 }
                 else if(side>=25) popup_tap(side);
                 else if(!ROLL() && !MEM32(0xc14098a0u) && !MEM32(0xc1513908u)) {
@@ -845,7 +924,7 @@ static void popup_draw(volatile u8 *p,u32 slot) {
     static const u8 ink[]={0xf3,0xdd,0xdc,0x9e,0xea,0xfd,0xff};
     static const char *const colors[]={"红","橙","黄","绿","青","蓝","洋红"};
     static const char *const names[]={"色相","饱和度","明度","整体饱和度","滤镜强度"};
-    const signed char *g=pending_mix==slot?draft:grades[slot-2];
+    const signed char *g=pending_mix==slot?draft:grades[slot-1];
     rect(p,POP_X,POP_Y,POP_W,POP_H,0x16);
     hud_label(p,POP_X+16,82,"滤镜调色",POP_X+142);
     hud_label(p,POP_X+194,82,"重置",POP_X+270);
@@ -867,7 +946,7 @@ static void popup_draw(volatile u8 *p,u32 slot) {
         do {*--s='0'+n%10;n/=10;} while(n);
         if(v<0) *--s='-';else if(v && i<3) *--s='+';
         if(i==3) rect(p,POP_X+12,y-1,328,2,0x86);
-        hud_label(p,POP_X+16,y+11,names[i],POP_X+136);
+        hud_label(p,POP_X+16,y+11,i==4 && slot>SD_SLOTS?"调色强度":names[i],POP_X+136);
         rect(p,POP_X+150,y+22,20,4,0xdb);
         rect(p,POP_X+306,y+22,20,4,0xdb);rect(p,POP_X+314,y+14,4,20,0xdb);
         int center=POP_X+238;
@@ -908,9 +987,8 @@ static void side_tab(volatile u8 *p,int edge,int cy,int palette,int open) {
 }
 static void side_panel(volatile u8 *p) {
     static u32 last_drawer;
-    u32 slot=chosen();
     u32 active=drawer;
-    if(active==2 && slot<2) active=0;
+    if(active==2 && !panel_slot) active=0;
     int edge=active==2?POP_X:720;
     if(last_drawer==2 && active!=2) {
         rect(p,POP_X,POP_Y,POP_W,POP_H,0x18);
@@ -922,7 +1000,7 @@ static void side_panel(volatile u8 *p) {
     }
     last_drawer=active;
     side_tab(p,edge,FILTER_Y,1,active==2);
-    if(active==2) {popup_draw(p,slot);return;}
+    if(active==2) {popup_draw(p,panel_slot);return;}
     side_tab(p,active==1?DATE_X:720,DATE_Y,0,active==1);
     if(!active) return;
     for(int i=0;i<2;i++) {

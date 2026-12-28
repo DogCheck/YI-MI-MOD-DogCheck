@@ -12,4 +12,6 @@ extern const u8 sp_ink[5];
 extern void sp_post_v(void);
 /* 0: eligible; 1: not manual focus; 2: native peaking selected. */
 u32 sp_focus(void);
+/* Validated, read-only 720x480 live YUV plane, or null. */
+const volatile u32 *sp_source(void);
 #endif
