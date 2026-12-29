@@ -1,8 +1,20 @@
 # YI-MI-MOD-DogCheck
 
-小蚁 M1 的社区修改源码，面向 3.2-f3 和 3.2+ v149 增强模块。这里提供增量源码、构建工具和离线测试，不是独立固件包。
+小蚁 M1 的社区修改项目，面向 3.2-f3 和 3.2+ v149 增强模块。代码仓库提供增量源码、构建工具和离线测试，打包好的文件在 [Releases](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases)。
+
+## V42 完整包（实验版）
+
+**[下载完整 ZIP](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases/download/v42-isp1/YI-M1-DogCheck-V42-ISP1-Full-2026-12-29.zip)** · [文件用途、安装前检查与校验值](docs/V42_ISP1_RELEASE.md) · [发布页](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases/tag/v42-isp1)
+
+包含 V42 拍摄页模块、基于 **@番茄君** 方案移植的 ISP v1 完整主固件、Windows LUT 转换工具，以及中文安装和 LUT 导入教程。V42 改善顶栏触控和对齐，支持回放查看自定义 LUT 名称、多页 LUT、七色 HSL 和峰值对焦。
+
+> **不要把整个 ZIP 解压到相机卡上。** 已装本项目 ISP v1 的相机只需备份并替换 `M1PLUS.BIN`，不用重刷。普通 3.2-f3 请保留 [V37](#v37-取景调色)。`firmware.bin` 是实验性主固件，升级中断可能导致无法开机。只想转换 LUT 的用户无需刷机。
+
+ZIP 的 SHA-256：`F52F868C40D99B6C3DDC6A1A777CD206428E3B1A7F4F9EE6C468C93BC3029B6F`
 
 ## V40 与 ISP v1（实验版）
+
+以下是 V40 的历史说明，V42 的适配条件和检查方法见[完整包说明](docs/V42_ISP1_RELEASE.md)。
 
 **新 ISP 色彩管线与降噪方案作者：@番茄君。** 本项目将其 3.1-cn 方案移植到 3.2-f3 主固件，并在 SD 卡模块中适配胶片、外置 LUT 和七色 HSL。[方案出处、构建输入与验证记录](docs/ISP_V1.md)
 
