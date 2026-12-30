@@ -17,6 +17,7 @@ from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
 import build_isp_f3 as build
+import build_isp_gain as gain
 import pack_isp_f3 as pack
 
 
@@ -45,17 +46,23 @@ def check_image(mc, old, new, manifest):
     assert manifest['base'] == build.F3 and manifest['spec'] == build.SPEC
     assert manifest['start'] == build.AREA and manifest['gamma'] == build.DMA
     assert 0 < manifest['code'] <= build.DMA-build.AREA
+    hooks = build.HOOKS
+    if 'gain_base' in manifest:
+        assert manifest['gain_base'] == gain.V1 and manifest['gain_start'] == gain.START
+        assert manifest['gain_bytes'] > 0 and gain.START+manifest['gain_bytes'] == build.AREA+manifest['code']
+        hooks = {**hooks, **gain.hooks_for(manifest)}
     for seg in mc.STREAMS.values():
         start = seg['va']
         expect = bytearray(old[start])
         if start == 0x2000:
-            assert sorted(build.HOOKS) == sorted(a for a, _, _ in manifest['edits'])
+            assert sorted(hooks) == sorted(a for a, _, _ in manifest['edits'])
             for a, before, after in manifest['edits']:
-                original, opcode, symbol = build.HOOKS[a]
+                original, opcode, symbol = hooks[a]
                 assert struct.unpack_from('<I', expect, a-start)[0] == before == original
                 assert after >> 24 == opcode
                 dest = a+8+4*(after & 0xffffff)
                 assert build.AREA <= dest == manifest['symbols'][symbol] < build.AREA+manifest['code']
+                assert (dest >= gain.START) == (a not in build.HOOKS)
                 struct.pack_into('<I', expect, a-start, after)
         elif start == 0x43f800:
             first = manifest['start'] - start
@@ -146,6 +153,62 @@ def columns(trace):
     return [list(c[7+16*k:23+16*k] + c[110+8*k:118+8*k]) for k in range(6)]
 
 
+CURVES = (0x30211f88, 0x3021216c)
+HUES = [tuple(range(a, a+64, 4))+tuple(range(b, b+32, 4))
+        for a, b in ((0x30211da8, 0x30211f08), (0x30211e68, 0x30211f68))]
+
+
+LIVE_WORDS = (0x30210b1c, 0x30210b20, 0x30210b24)
+
+
+def expected_words(original):
+    '''Only the last low/high pair is fused. Keep the separate cold initialization.'''
+    pos = max(i for i, (a, _, _) in enumerate(original) if a == 0x30210b54)
+    assert original[pos] == (0x30210b54, 4, 0)
+    lo, hi = original[pos+1:pos+4], original[pos+4:pos+7]
+    for block in (lo, hi):
+        assert [(a, n) for a, n, _ in block] == [(a, 4) for a in LIVE_WORDS]
+    assert all(not ((x[2] ^ y[2]) & ~0xff0000) for x, y in zip(lo, hi))
+    return original[:pos+1] + hi + original[pos+7:]
+
+
+def expected_live_writes(original, meta, initial=None):
+    '''Model the specified changes to the ordered trace, comparing all other stores exactly.'''
+    if not meta.get('live_ceq'):
+        return original
+    if meta.get('live_release') and any(a == LIVE_WORDS[0] for a, _, _ in original):
+        original = expected_words(original)
+    start = max(i for i, (a, _, _) in enumerate(original) if a == 0x30211d20)
+    pos = max(i for i, (a, _, _) in enumerate(original) if a == CURVES[0])
+    assert pos > start
+    shadow = dict(initial or {})
+    shadow.update((a, v) for a, _, v in original[:start])
+    result = original[:start]
+    if shadow.get(0x30210020, 0) & (1 << 20) and original[start][2] & 3:
+        target = {a: v for a, _, v in original[start:pos]}
+        for plane in HUES:
+            result.extend((a, 4, target[a]) for a in reversed(plane) if target[a] > shadow[a])
+    result.extend(original[start:pos])
+    shadow.update((a, v) for a, _, v in original[start:pos])
+    for base in CURVES:
+        block = original[pos:pos+18]
+        assert [(a, n) for a, n, _ in block] == [(base+4*i, 4) for i in range(18)]
+        enabled = block[0][2] & 0xffff
+        assert enabled in (0, 1)
+        if not enabled:
+            result.extend((a, 4, 0) for a, _, _ in block)
+        else:
+            data = block[1:]
+            if shadow.get(base, 0) & 1:
+                first = next((i for i, (a, _, v) in enumerate(data) if v != shadow[a]), None)
+                if first is not None:
+                    data.insert(first, (base, 4, shadow[base] & ~1))
+            result.extend(data)
+            result.append(block[0])
+        pos += 18
+    return result + original[pos:]
+
+
 def check_io(writes, original, ch, kind, gain):
     # The factory C_SAT_C moves its enable write after the table when on.
     # Compare all other writes in order, including other bits of shared words.
@@ -170,7 +233,7 @@ def check_io(writes, original, ch, kind, gain):
     assert split(writes) == split(original), (kind, gain, ch, 'unexpected peripheral access')
 
 
-def check_standard(hw, cam, ref, spec, gamma):
+def check_standard(hw, cam, ref, spec, gamma, meta):
     gains = (50, 200, 201, 400, 401, 800, 801, 1600, 3199, 3200, 6400, 10636)
     count = 0
     for kind in (0, 1, 3):
@@ -181,7 +244,8 @@ def check_standard(hw, cam, ref, spec, gamma):
             old = capture(ref, kind, 0, state)
             for key in ('early_nr', 'early_mat', 'early_ceq', 'result'):
                 assert t[key] == old[key], (kind, gain, key)
-            check_io(t['writes'], old['writes'], ch, kind, gain)
+            expected_io = expected_live_writes(old['writes'], meta) if kind == ch == 0 else old['writes']
+            check_io(t['writes'], expected_io, ch, kind, gain)
             expected = matrix(spec, gain, *t['wb'])
             assert t['mat'][:9] == tuple(x & 0xffffffff for x in expected), (kind, gain, t['mat'][:9])
             assert t['mat'][9:] == old['mat'][9:]
@@ -250,7 +314,7 @@ def check_wb(hw, cam, spec, sym):
     print(f'[PASS] {4*len(cases)} white-balance cases + 3 invalid channel fallbacks')
 
 
-def check_untouched(cam, ref):
+def check_untouched(cam, ref, meta):
     count = 0
     for kind in (0, 1, 3):
         for mode in (0, 1, 0x18, 0x26, 0x27, 0x31, 0xffffffff):
@@ -258,9 +322,12 @@ def check_untouched(cam, ref):
                 state = {0x13c: flag, 0x70: 350}
                 if not mode:
                     state.update({0x10: 5, 0x14: 5})
-                assert capture(cam, kind, mode, state) == capture(ref, kind, mode, state), (kind, mode, state)
+                original = capture(ref, kind, mode, state)
+                if not kind and state.get(0x10) != 5:
+                    original['writes'] = expected_live_writes(original['writes'], meta)
+                assert capture(cam, kind, mode, state) == original, (kind, mode, state)
                 count += 1
-    print(f'[PASS] {count} non-target modes/scenes: identical complete ARM register traces')
+    print(f'[PASS] {count} non-target modes/scenes: all parameters and ordered I/O match reference')
 
 
 def check_looks(hw, cam, ref, folder, spec):
@@ -393,7 +460,7 @@ def main():
     g0 = old[0xc09b0000][0x3f75c:0x4075c]
     gamma = struct.pack('<256H', *spec[-1])+g0[512:]
     check_image(mc, old, new, manifest)
-    print('[PASS] Decoded MAIN differences confined to six instructions and ISP region')
+    print('[PASS] Decoded MAIN differences confined to', len(manifest['edits']), 'instructions and ISP region')
     for module, digest in zip((None, v37, v37/'qa/standard'), (None, *build.V37)):
         path = module/'build/M1PLUS.BIN' if module else None
         if path:
@@ -401,8 +468,8 @@ def main():
             check_module(new, path.read_bytes(), hw.BASE)
         print('Testing:', digest or 'firmware alone')
         cam, ref = (instrument(hw, segments, path) for segments in (new, old))
-        check_standard(hw, cam, ref, spec, gamma)
-        check_untouched(cam, ref)
+        check_standard(hw, cam, ref, spec, gamma, manifest)
+        check_untouched(cam, ref, manifest)
         if module:
             check_looks(hw, cam, ref, module, spec)
         else:

@@ -6,7 +6,7 @@
 #include "mta_wifi.h"
 #include "mta_crypto.h"
 #include "../module/mod.h"
-#ifdef LUT_ISP_V1
+#ifdef LUT_PAGE
 #include "lut_profile.h"
 #endif
 #ifdef EXT32PLUS
@@ -226,10 +226,22 @@ uint32_t dev_log_size(void) { return g_extlog_len; }
 int dev_sd_append_log(const char *path, const void *data, uint32_t len) {
     if (!path || !data || len == 0u || len > 131072u) return 0;
     u32 fh[4] = {0u, 0u, 0u, 0u};
-    if (file_open(fh, (char *)path, 3u) != 0)
+#ifdef LUT_PAGE
+    extern const char lut_index_file[];
+#endif
+    if (file_open(fh, (char *)path, 3u) != 0) {
+#ifdef LUT_PAGE
+        /* whole_file deletes an existing file first. On a busy index, use
+         * the firmware's existence check and let the queue retry instead. */
+        if(path==lut_index_file && ((s32 (*)(const char *))0xf07a0u)(path)) return -1;
+#endif
         return whole_file((char *)path, data, len);
+    }
     u32 sz = file_size(fh);
     if (sz == 0xffffffffu) {file_close(fh);return -1;}
+#ifdef LUT_PAGE
+    if(path==lut_index_file) sz&=~7u; /* overwrite only an incomplete last pair */
+#endif
     if (sz > 131072u - len) { /* 128 KB cap */
         file_close(fh);
         return whole_file((char *)path, data, len);
@@ -243,8 +255,7 @@ int dev_sd_append_log(const char *path, const void *data, uint32_t len) {
     fh[3]=0;
     api_write(fh, data, len, wres);
     int ok=!(wres[0] & 9u) && fh[3]==len;
-    file_close(fh);
-    return ok ? 1 : -1;
+    return !file_close(fh) && ok ? 1 : -1;
 }
 
 static void ext_log_flush_worker(u32 *arg) {
@@ -443,7 +454,7 @@ void dev_diag_tick(void) {
 #ifdef EXT32PLUS
     if (ota_active || ota_fh_open || ota_st == 1u || g_usb_nb_mode == 4u ||
         MEM8(0xC14C8DCCu) || MOVIE || (PAGE_NOW==PHOTO_PAGE && !MEM8(0xC09B7EE8u)) ||
-        (s32)MEM32(0xC1513908u)>0 || now_ms()-shutter_ms<2000u) return;
+        MEM32(0xc15147c8u)-1u<3u || (s32)MEM32(0xC1513908u)>0 || now_ms()-shutter_ms<2000u) return;
 #else
     if (ota_st == 1u || g_usb_nb_mode == 4u) return;
 #endif
@@ -452,10 +463,18 @@ void dev_diag_tick(void) {
     u32 stamp=now_ms();
     if(!g_extlog_flushing && stamp-trace_ms>=5000u) {
         trace_ms=stamp;
-#ifdef LUT_ISP_V1
-        dev_log_begin("V40");
+#ifdef LUT_TNCS
+        dev_log_begin("V57");
+#elif defined(LENSLESS_FOCUS)
+        dev_log_begin("V55");
+#elif defined(LUT_ISP_MAIN)
+        dev_log_begin("V54");
+#elif defined(LUT_ISP_SYNC)
+        dev_log_begin("V53");
+#elif defined(LUT_ISP_V1)
+        dev_log_begin("V45");
 #else
-        dev_log_begin("V37");
+        dev_log_begin("V46");
 #endif
         dev_log_hex(PAGE_NOW);
         extern u32 lut_selected(void);
@@ -481,7 +500,7 @@ void dev_diag_tick(void) {
             g_extlog_flushing = 1u;
             g_extlog_last_flush = now;
             u32 a = 0u;
-            file_job(ext_log_flush_worker, &a, 4);
+            if(file_job(ext_log_flush_worker, &a, 4)) g_extlog_flushing=0u;
         }
     }
 }
@@ -870,9 +889,26 @@ __attribute__((noinline)) static void rsp_str(size_t *p, const char *s) {
 }
 static void rsp_u32(size_t *p, uint32_t v) {
     char tmp[12]; int n = 0;
-    if (!v) { rsp_ch(p, '0'); return; }
-    while (v) { tmp[n++] = (char)('0' + (v % 10u)); v /= 10u; }
+    do { tmp[n++] = (char)('0' + (v % 10u)); v /= 10u; } while (v);
     while (n > 0) rsp_ch(p, tmp[--n]);
+}
+__attribute__((noinline)) static void rsp_num(size_t *p, const char *label, uint32_t v) {
+    rsp_str(p,label);
+    rsp_u32(p,v);
+}
+
+/* Keep repeated read-only word fields as data. Byte registers and computed
+ * values stay at their original call sites and retain their access width. */
+static void rsp_key(size_t *p, const char *key, uint32_t v) {
+    rsp_str(p,",\"");
+    rsp_str(p,key);
+    rsp_num(p,"\":",v);
+}
+struct rsp_field { const char *key; const volatile uint32_t *value; };
+#define FIELD(key, value) { key, &(value) }
+#define FIELDS(p, a) rsp_fields(p, a, sizeof(a)/sizeof((a)[0]))
+static void rsp_fields(size_t *p, const struct rsp_field *a, size_t n) {
+    for (size_t i=0; i<n; ++i) rsp_key(p,a[i].key,*a[i].value);
 }
 
 static const char *query_param(const char *q, const char *key) {
@@ -1111,19 +1147,46 @@ static int validate_m1plus(uint32_t len) {
 #endif
 
 int32_t dev_http_request(uint32_t handle, const char *uri) {
+#ifdef LUT_ISP_SYNC
+    if (mta_strcmp(uri,"/ispsync")==0) {
+        static const struct rsp_field fields[]={
+            {"configs",&isp_sync.epoch},{"gainIn",&isp_sync.gain},{"gainOut",&isp_sync.end},
+            {"changed",&isp_sync.changed},{"deferred",&isp_sync.deferred},
+            {"bandLive",&isp_sync.band_live},{"bandStill",&isp_sync.band_still}
+        };
+        size_t p=0;
+        rsp_num(&p,"{\"hud\":53,\"sync\":",isp_sync.installed);
+        FIELDS(&p,fields);
+        rsp_key(&p,"busy",isp_sync.owner!=0);
+        rsp_str(&p,"}\n");send_text(handle,http_resp,(uint32_t)p,1);return 1;
+    }
+#endif
 #ifdef LUT_PAGE
     if (mta_strcmp(uri, "/lut") == 0) {
         extern u32 lut_entries(void),lut_selected(void),lut_sheet(void);
         size_t p=0;
-        rsp_str(&p,"{\"v\":2,\"entries\":");rsp_u32(&p,lut_entries());
-        rsp_str(&p,",\"selected\":");rsp_u32(&p,lut_selected());
-        rsp_str(&p,",\"sheet\":");rsp_u32(&p,lut_sheet());
-        rsp_str(&p,",\"mode\":");rsp_u32(&p,MEM32(0xC140108Cu));
-#ifdef LUT_ISP_V1
+        rsp_num(&p, "{\"v\":2,\"entries\":", lut_entries());
+        rsp_key(&p,"selected",lut_selected());
+        rsp_key(&p,"sheet",lut_sheet());
+        rsp_key(&p,"mode",MEM32(0xC140108Cu));
+#ifdef LUT_GRADE
         isp1_status(&p,rsp_str,rsp_u32,sp_source);
-#else
-        rsp_str(&p,",\"hud\":37");
+#if defined(LUT_ISP_MAIN) || defined(LUT_TNCS)
+        rsp_key(&p,"mMeter",manual_meter);
 #endif
+#elif defined(LUT_STOCK_RESTORE)
+        rsp_num(&p,",\"hud\":52,\"isp\":",stock_state);
+        rsp_key(&p,"baseIsp",MEM32(0x92477Cu)==0x08180921u);
+        rsp_key(&p,"mMeter",manual_meter);
+#else
+        rsp_str(&p,",\"hud\":46,\"isp\":0");
+#endif
+        rsp_key(&p,"aeOn",preview_on);
+        if (p+80u<sizeof(http_resp)) {
+            rsp_key(&p,"aeFrames",preview_frames);
+            s32 delta=preview_delta;
+            rsp_num(&p,delta<0?",\"aeQ10\":-":",\"aeQ10\":",delta<0?-delta:delta);
+        }
 #ifdef STALL_TRIAL
         rsp_str(&p,",\"stall_trial\":1,\"ms\":");
 #else
@@ -1138,27 +1201,29 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
     if (mta_strcmp(uri, "/sp") == 0) {
         size_t p = 0;
 #ifdef SP3_FAST
-        rsp_str(&p, "{\"v\":5,\"gap\":"); rsp_u32(&p, sp_gap_ms);
-        rsp_str(&p, ",\"ready\":"); rsp_u32(&p, sp_ready);
+        rsp_num(&p, "{\"v\":5,\"gap\":", sp_gap_ms);
+        rsp_key(&p,"ready",sp_ready);
 #else
-        rsp_str(&p, "{\"v\":2,\"ready\":"); rsp_u32(&p, sp_ready);
+        rsp_num(&p, "{\"v\":2,\"ready\":", sp_ready);
 #endif
-        rsp_str(&p, ",\"on\":"); rsp_u32(&p, sp_on);
-        rsp_str(&p, ",\"color\":"); rsp_u32(&p, sp_color + 1);
-        rsp_str(&p, ",\"level\":"); rsp_u32(&p, sp_level + 1);
+        rsp_key(&p,"on",sp_on);
+        rsp_key(&p,"color",sp_color+1);
+        rsp_key(&p,"level",sp_level+1);
 #ifdef SP3_FAST
-        rsp_str(&p, ",\"mag\":"); rsp_u32(&p, MEM32(0xC1514764u) & 0xFFu);
+        rsp_key(&p,"mag",MEM32(0xC1514764u) & 0xFFu);
 #endif
-        rsp_str(&p, ",\"state\":"); rsp_u32(&p, sp_on ? sp_state : 0u);
-        rsp_str(&p, ",\"frames\":"); rsp_u32(&p, sp_frames);
-        rsp_str(&p, ",\"marks\":"); rsp_u32(&p, sp_marks);
-        rsp_str(&p, ",\"ms\":"); rsp_u32(&p, sp_cost);
-        rsp_str(&p, ",\"wait\":"); rsp_u32(&p, sp_wait_ms);
+        rsp_key(&p,"state",sp_on ? sp_state : 0u);
 #ifdef LUT_PAGE
         extern volatile u32 peak_last,peak_last_marks;
-        rsp_str(&p,",\"lastHud\":");rsp_u32(&p,peak_last);
-        rsp_str(&p,",\"lastMarks\":");rsp_u32(&p,peak_last_marks);
 #endif
+        static const struct rsp_field stats[]={
+            FIELD("frames",sp_frames), FIELD("marks",sp_marks), FIELD("ms",sp_cost),
+            FIELD("wait",sp_wait_ms),
+#ifdef LUT_PAGE
+            FIELD("lastHud",peak_last), FIELD("lastMarks",peak_last_marks),
+#endif
+        };
+        FIELDS(&p,stats);
         rsp_str(&p, "}\n");
         send_text(handle, http_resp, (uint32_t)p, 1);
         return 1;
@@ -1207,59 +1272,57 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
     if (mta_strcmp(uri, "/status") == 0) {
         dev_log_line("HTTP", "/status", 0);
         size_t p = 0; http_resp[0] = 0;
-        rsp_str(&p, "{\"usb\":"); rsp_u32(&p, dev_usb_mode);
-        rsp_str(&p, ",\"usb_reg\":"); rsp_u32(&p, *(volatile uint8_t *)0xC1401178u);
-        rsp_str(&p, ",\"hdmi\":"); rsp_u32(&p, dev_hdmi_live);
-        rsp_str(&p, ",\"mta\":"); rsp_u32(&p, mta_st.state);
-        rsp_str(&p, ",\"devs\":"); rsp_u32(&p, mta_st.dev_count);
-        rsp_str(&p, ",\"mta_cnt\":"); rsp_u32(&p, mta_st.mta_count);
-        rsp_str(&p, ",\"bat\":"); rsp_u32(&p, BATTERY_MEM);
-        rsp_str(&p, ",\"wifi\":"); rsp_u32(&p, (uint32_t)m1_wifi_state());
-        rsp_str(&p, ",\"ota\":"); rsp_u32(&p, ota_len);
-        rsp_str(&p, ",\"ota_st\":"); rsp_u32(&p, ota_st);
-        rsp_str(&p, ",\"usb_cur\":"); rsp_u32(&p, MEM32(0xC146184Cu));
-        rsp_str(&p, ",\"uvc_nb\":"); rsp_u32(&p, g_uvc_nonblock);
-        rsp_str(&p, ",\"usb_nb_m\":"); rsp_u32(&p, g_usb_nb_mode);
-        rsp_str(&p, ",\"uvc_frm\":"); rsp_u32(&p, g_uvc_last_frm);
-        rsp_str(&p, ",\"uvc_rtp\":"); rsp_u32(&p, MEM32(0xC159C90Cu));
-        rsp_str(&p, ",\"uvc_ev\":"); rsp_u32(&p, MEM32(0xC159C8E4u));
-        rsp_str(&p, ",\"uvc_enc\":"); rsp_u32(&p, MEM32(0xC140E8A8u));
-        rsp_str(&p, ",\"uvc_fsz\":"); rsp_u32(&p, MEM32(0xC140E894u));
-        rsp_str(&p, ",\"uvc_cnt\":"); rsp_u32(&p, MEM32(0xC14E10B4u));
-        rsp_str(&p, ",\"usb_conn\":"); rsp_u32(&p, MEM32(0xC159C7CCu));
-        rsp_str(&p, ",\"uvc_t1\":"); rsp_u32(&p, MEM32(0xC1510E90u));
-        rsp_str(&p, ",\"uvc_st\":"); rsp_u32(&p, *(volatile uint8_t *)0xC159C8E0u);
-        rsp_str(&p, ",\"uvc_mps\":"); rsp_u32(&p, MEM32(0xC159C944u));
-        rsp_str(&p, ",\"tx_n\":"); rsp_u32(&p, g_uvc_tx_cnt);
-        rsp_str(&p, ",\"tx_ok\":"); rsp_u32(&p, g_uvc_tx_ok);
+        rsp_num(&p, "{\"usb\":", dev_usb_mode);
+        rsp_key(&p,"usb_reg",*(volatile uint8_t *)0xC1401178u);
+        static const struct rsp_field device[]={
+            FIELD("hdmi",dev_hdmi_live), FIELD("mta",mta_st.state),
+            FIELD("devs",mta_st.dev_count), FIELD("mta_cnt",mta_st.mta_count),
+            FIELD("bat",BATTERY_MEM)
+        };
+        FIELDS(&p,device);
+        rsp_key(&p,"wifi",(uint32_t)m1_wifi_state());
+        static const struct rsp_field usb[]={
+            FIELD("ota",ota_len), FIELD("ota_st",ota_st), FIELD("usb_cur",MEM32(0xC146184Cu)),
+            FIELD("uvc_nb",g_uvc_nonblock), FIELD("usb_nb_m",g_usb_nb_mode),
+            FIELD("uvc_frm",g_uvc_last_frm), FIELD("uvc_rtp",MEM32(0xC159C90Cu)),
+            FIELD("uvc_ev",MEM32(0xC159C8E4u)), FIELD("uvc_enc",MEM32(0xC140E8A8u)),
+            FIELD("uvc_fsz",MEM32(0xC140E894u)), FIELD("uvc_cnt",MEM32(0xC14E10B4u)),
+            FIELD("usb_conn",MEM32(0xC159C7CCu)), FIELD("uvc_t1",MEM32(0xC1510E90u))
+        };
+        FIELDS(&p,usb);
+        rsp_key(&p,"uvc_st",*(volatile uint8_t *)0xC159C8E0u);
+        static const struct rsp_field tx[]={
+            FIELD("uvc_mps",MEM32(0xC159C944u)), FIELD("tx_n",g_uvc_tx_cnt), FIELD("tx_ok",g_uvc_tx_ok)
+        };
+        FIELDS(&p,tx);
         rsp_str(&p, ",\"tx_rc\":");
         if (g_uvc_tx_rc < 0) { rsp_ch(&p, '-'); rsp_u32(&p, (uint32_t)(-g_uvc_tx_rc)); }
         else rsp_u32(&p, (uint32_t)g_uvc_tx_rc);
-        rsp_str(&p, ",\"tx_len\":"); rsp_u32(&p, g_uvc_tx_len);
-        rsp_str(&p, ",\"u148\":"); rsp_u32(&p, MEM32(0x21000148u));
-        rsp_str(&p, ",\"uspd\":"); rsp_u32(&p, *(volatile uint8_t *)0xC14CB186u);
+        rsp_key(&p,"tx_len",g_uvc_tx_len);
+        rsp_key(&p,"u148",MEM32(0x21000148u));
+        rsp_key(&p,"uspd",*(volatile uint8_t *)0xC14CB186u);
 #ifdef EXT32PLUS
         {
             uint32_t paddr = PAGE_NOW;
             rsp_str(&p, ",\"ota_chunk\":1024");
-            rsp_str(&p, ",\"pid\":"); rsp_u32(&p, paddr ? MEM32(paddr) : 0u);
-            rsp_str(&p, ",\"tab\":"); rsp_u32(&p, MEM32(0x416D6B24u) & 7u);
-            rsp_str(&p, ",\"sub\":"); rsp_u32(&p, MEM32(0x416D5B40u));
-            rsp_str(&p, ",\"plane\":"); rsp_u32(&p, MEM32(0x416D6ACCu));
-            rsp_str(&p, ",\"tmask\":"); rsp_u32(&p, MEM32(0xC14E1250u));
-            rsp_str(&p, ",\"u414\":"); rsp_u32(&p, *(volatile uint8_t *)0xC1514A14u);
-            rsp_str(&p, ",\"wkeep\":"); rsp_u32(&p, dev_keep_wifi);
+            rsp_key(&p,"pid",paddr ? MEM32(paddr) : 0u);
+            rsp_key(&p,"tab",MEM32(0x416D6B24u) & 7u);
+            rsp_key(&p,"sub",MEM32(0x416D5B40u));
+            rsp_key(&p,"plane",MEM32(0x416D6ACCu));
+            rsp_key(&p,"tmask",MEM32(0xC14E1250u));
+            rsp_key(&p,"u414",*(volatile uint8_t *)0xC1514A14u);
+            rsp_key(&p,"wkeep",dev_keep_wifi);
             /* Fixed, read-only counters. Keep space for JSON terminators. */
             if (p + 48u < sizeof(http_resp)) {
                 extern volatile u32 meter_fast_hits;
-                rsp_str(&p, ",\"ae2\":"); rsp_u32(&p, meter_fast_hits);
-                rsp_str(&p, ",\"tv10\":"); rsp_u32(&p, MEM32(0xC1406890u));
+                rsp_key(&p,"ae2",meter_fast_hits);
+                rsp_key(&p,"tv10",MEM32(0xC1406890u));
             }
             if (p + 66u < sizeof(http_resp)) {
                 extern volatile u32 es_wait_count, es_early_count;
-                rsp_str(&p, ",\"es33\":"); rsp_u32(&p, es_wait_count);
-                rsp_str(&p, ",\"esEarly\":"); rsp_u32(&p, es_early_count);
-                rsp_str(&p, ",\"ui10\":"); rsp_u32(&p, MEM32(0xC15147F8u));
+                rsp_key(&p,"es33",es_wait_count);
+                rsp_key(&p,"esEarly",es_early_count);
+                rsp_key(&p,"ui10",MEM32(0xC15147F8u));
             }
         }
 #endif

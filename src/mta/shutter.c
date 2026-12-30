@@ -1,33 +1,61 @@
 /* Experimental: unlock shutter speeds beyond 1/4000 on the author's 3.2+ (3.2-f3) firmware.
  *
- * Same runtime patch as src/module/shutter.c (proven in the simulator on 3.2-f2).
- * The 3.2-f3 firmware has identical instruction words at all these places.
+ * Still flash uses the same 1/12500 endpoint as ordinary stills.
  * Called once from ext_begin(); writes RAM only, never the flash.
  */
 #include "../module/mod.h"
 #include "soft_peak.h"
+#include "ram_words.h"
+#ifdef LUT_PAGE
+#include "lut_profile.h"
+#endif
 
-/* 57 original codes + 69, 70, 71 (1/5000, 1/6400, 1/8000) */
-static const u32 shutter_codes[60] = {
-    77, 72, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 16, 17, 18, 20,
-    21, 22, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40,
-    41, 43, 45, 46, 47, 49, 50, 51, 53, 54, 55, 57, 58, 60, 62, 64, 65, 67,
-    68, 69, 70, 71
-};
-
-static const char nm_5000[] = "5000";
-static const char nm_6400[] = "6400";
-static const char nm_8000[] = "8000";
-static const u32 shutter_names[60] = {
-    0x61A2D8, 0x61A2DD, 0x61A274, 0x61A278, 0x61A27C, 0x61A280, 0x61A284, 0x61A288,
-    0x61A28C, 0x61A290, 0x61A294, 0x61A2E2, 0x61A2E5, 0x61A2E8, 0x61A2EB, 0x61A2EE,
-    0x61A2F3, 0x61A2F8, 0x61A2FB, 0x61A300, 0x61A305, 0x61A298, 0x61A29C, 0x61A2CC,
-    0x61A2A0, 0x61A2CE, 0x61A2D0, 0x61A2D2, 0x61A2D4, 0x61A2D6, 0x61A308, 0x61A30B,
-    0x61A30E, 0x61A311, 0x61A314, 0x61A317, 0x61A31A, 0x61A31D, 0x61A320, 0x61A323,
-    0x61A2A4, 0x61A2A8, 0x61A2AC, 0x61A2B0, 0x61A2B4, 0x61A2B8, 0x61A2BC, 0x61A2C0,
-    0x61A2C4, 0x61A2C8, 0x61A326, 0x61A32B, 0x61A330, 0x61A335, 0x61A33A, 0x61A33F,
-    0x61A344, (u32)nm_5000, (u32)nm_6400, (u32)nm_8000
-};
+#ifdef SHUTTER_12500
+extern const u32 shutter_codes[60];
+extern const struct word preview_code[12];
+#else
+#include "shutter_codes.h"
+#endif
+#ifdef SHUTTER_12500
+static u32 install_branch(const struct word *code, u32 n, u32 dst, u32 op);
+extern void still_limits_v(void);
+/* 367738: the still builder has computed its Tv range (r11..r9) and
+ * is loading the optional minimum speed in us. Only narrow the local
+ * range, never write the setting. IP is scratch; 36773C replaces NZCV. */
+__asm__(
+    ".text\n.balign 4\n.global still_limits_v\nstill_limits_v:\n"
+    "  ldr r0,[r7,#0xec]\n"
+    "  ldr ip,[r6,#0x5c]\n"  /* 0: automatic Tv, 1: S, 2: M */
+    "  cmp ip,#1\n"
+    "  blo 1f\n"
+    "  bxhi lr\n"
+    /* Ignore an incompatible floor on S. At the flash endpoint keep
+     * the stock +/-170 Tv tolerance from going faster than 80 us. */
+    "  ldr ip,[r7,#0x40]\n"
+    "  cmp r0,ip\n"
+    "  movlo r0,#0\n"
+    "  cmp ip,#80\n"
+    "  bxne lr\n"
+    "  ldr ip,[r7,#0x2c]\n"
+    "  cmp ip,#1\n"
+    "  ldrshls r11,[r6]\n"
+    "  movls r9,r11\n"
+    "  bx lr\n"
+    /* Automatic Tv: a nonzero floor must not exceed the flash ceiling.
+     * Use the same flash-active flag as 368948, including auto flash. */
+    "1: ldr ip,[r6,#8]\n"
+    "  tst ip,#2\n"
+    "  bxeq lr\n"
+    "  cmp r0,#0\n"
+    "  cmpne r0,#80\n"
+    "  movlo r0,#80\n"
+    "  bx lr\n"
+);
+#define MIN_US 80u
+#else
+#define MIN_US 125u
+#endif
+extern const u32 shutter_names[60];
 
 #define SH_FAST_END     0x12CF64u
 #define SH_SLOW_END     0x12D000u
@@ -39,9 +67,9 @@ static const u32 shutter_names[60] = {
 #define SH_NAME_LIT3    0x12F300u
 #define SH_TEXT_LOOP    0x129848u
 
-/* ---- automatic exposure beyond 1/4000 (P/A/E auto) ---------------------------
- * The AE program line (mode != M) maps the metered EV index to the automatic
- * shutter word (= 10,000,000 / exposure_us) via the 68-entry table at 0x861B2C
+/* ---- automatic shutter labels beyond 1/4000 (P/A/E auto) ---------------------
+ * The displayed word does not determine the actual shot time. The automatic
+ * shutter label uses the 68-entry table at 0x861B2C
  * (8 bytes per entry: s16 key at +0, u32 word at +4).  On a saturated bright
  * scene the AE index tops out at 12253, while the table only returned 40000
  * (1/4000) for keys >= 12424.  Lowering the three keys 58..60 to
@@ -52,51 +80,63 @@ static const u32 shutter_names[60] = {
  *   if ((word - 10) >= *(0x134748)) skip drawing   (original 39991)
  * so values over 1/4000 were never redrawn; raise that literal to 0x7FFFFFFF.
  * RAM only; original words are verified first. */
-static int auto_shutter_install(void)
+#ifndef SHUTTER_12500
+static void auto_shutter_install(void)
 {
-    if (MEM32(VIEW + 0x0861CFCu) != 0x00003088u) return 0;   /* 12424 */
-    if (MEM32(VIEW + 0x0861D04u) != 0x000031D2u) return 0;   /* 12754 */
-    if (MEM32(VIEW + 0x0861D0Cu) != 0x0000333Eu) return 0;   /* 13118 */
-    if (MEM32(VIEW + 0x00134748u) != 0x00009C37u) return 0;
-    MEM32(VIEW + 0x0861CFCu) = 0x00002F44u;  /* key 12100 -> word 40000 */
-    MEM32(VIEW + 0x0861D04u) = 0x00002F6Cu;  /* key 12140 -> word 50000 */
-    MEM32(VIEW + 0x0861D0Cu) = 0x00002FA8u;  /* key 12200 -> word 64000 */
-    MEM32(VIEW + 0x00134748u) = 0x7FFFFFFFu;
-    dcache_drop(0x0861CFCu, 0x0861D0Fu);
-    dcache_drop(0x00134748u, 0x0013474Bu);
-    icache_flush();
-    return 1;
+    static const struct word old[]={
+        {0x861CFC,12424},{0x861D04,12754},{0x861D0C,13118},{0x134748,39991}
+    }, fast[]={
+        {0x861CFC,12100},{0x861D04,12140},{0x861D0C,12200},{0x134748,0x7FFFFFFF}
+    };
+    if (matches(old,COUNT(old))) write_words(fast,COUNT(fast));
 }
 
+#endif
 void shutter_install(void)
 {
-    if (MEM32(VIEW + SH_FAST_END) != 0xE3510039u) return;
-    if (MEM32(VIEW + SH_SLOW_END) != 0xE3510038u) return;
-    if (MEM32(VIEW + SH_TABLE_LIT1) != 0x61A374u) return;
-    if (MEM32(VIEW + SH_NAME_LIT1) != 0xC09B7FA4u) return;
-    if (MEM32(VIEW + SH_TEXT_LOOP) != 0xE3500039u) return;
-
-    MEM32(VIEW + SH_TABLE_LIT1) = (u32)shutter_codes;
-    MEM32(VIEW + SH_TABLE_LIT2) = (u32)shutter_codes;
-    MEM32(VIEW + SH_TABLE_LIT3) = (u32)shutter_codes;
-    MEM32(VIEW + SH_NAME_LIT1) = (u32)shutter_names;
-    MEM32(VIEW + SH_NAME_LIT2) = (u32)shutter_names;
-    MEM32(VIEW + SH_NAME_LIT3) = (u32)shutter_names;
-    MEM32(VIEW + SH_FAST_END) = 0xE351003Cu;   /* cmp r1, #0x3C */
-    MEM32(VIEW + SH_SLOW_END) = 0xE351003Bu;   /* cmp r1, #0x3B */
-    MEM32(VIEW + SH_TEXT_LOOP) = 0xE350003Cu;  /* cmp r0, #0x3C */
-
-    dcache_drop(SH_FAST_END, SH_FAST_END + 3);
-    dcache_drop(SH_SLOW_END, SH_SLOW_END + 3);
-    dcache_drop(SH_TABLE_LIT1, SH_TABLE_LIT1 + 3);
-    dcache_drop(SH_TABLE_LIT2, SH_TABLE_LIT2 + 3);
-    dcache_drop(SH_TABLE_LIT3, SH_TABLE_LIT3 + 3);
-    dcache_drop(SH_NAME_LIT1, SH_NAME_LIT1 + 3);
-    dcache_drop(SH_NAME_LIT2, SH_NAME_LIT2 + 3);
-    dcache_drop(SH_NAME_LIT3, SH_NAME_LIT3 + 3);
-    dcache_drop(SH_TEXT_LOOP, SH_TEXT_LOOP + 3);
-    icache_flush();
+    static const struct word old[]={
+#ifdef SHUTTER_12500
+        /* Validate the fast end of property 0x13 before replacing any labels. */
+        {0x52A728,200},{0x52A72C,156},{0x52A730,125},
+        {0x864248,101},{0x86424C,0x2FDDE85F},{0x864588,102},{0x86458C,0x2FDDE85F},
+        {0x861D28,130000},{0x134748,39991},
+#endif
+        {SH_FAST_END,0xE3510039},{SH_SLOW_END,0xE3510038},{SH_TABLE_LIT1,0x61A374},
+        {SH_NAME_LIT1,0xC09B7FA4},{SH_TEXT_LOOP,0xE3500039},
+#ifdef SHUTTER_12500
+        {0x12D030,0xE3500029},{0x12D034,0xC3A00029},
+        {0x15D1D0,0xE350002E},{0x15D1D4,0xC3A0102E},
+        {0x368468,7133},{0x367C78,0xE59FC7E8},
+        {0x367854,0xE1C6B6BC},{0x367858,0xE1C696BE},{0x367738,0xE59700EC},
+#endif
+    }, extended[]={
+#ifdef SHUTTER_12500
+        {0x52A728,125},{0x52A72C,100},{0x52A730,80},
+        /* Still P/A (101) and ordinary AUTO (102): Tv max Q10=13936 (80 us).
+         * Preserve slow limits, special scenes and the separate monitor table. */
+        {0x86424C,0x3670E85F},{0x86458C,0x3670E85F},
+        {0x861D28,125000},{0x134748,124991},
+        /* Flash dial index 59 -> property 71 -> 80 us. Keep the same
+         * value when enabling flash after setting the shutter. Flash AE
+         * uses Tv Q10; the S/M firing check uses microseconds (MOV ip,#80). */
+        {0x12D030,0xE350003B},{0x12D034,0xC3A0003B},
+        {0x15D1D0,0xE3500047},{0x15D1D4,0xC3A01047},
+        {0x368468,13936},{0x367C78,0xE3A0C050},
+#endif
+        {SH_TABLE_LIT1,(u32)shutter_codes},{SH_TABLE_LIT2,(u32)shutter_codes},
+        {SH_TABLE_LIT3,(u32)shutter_codes},{SH_NAME_LIT1,(u32)shutter_names},
+        {SH_NAME_LIT2,(u32)shutter_names},{SH_NAME_LIT3,(u32)shutter_names},
+        {SH_FAST_END,0xE351003C},{SH_SLOW_END,0xE351003B},{SH_TEXT_LOOP,0xE350003C}
+    };
+#ifdef SHUTTER_12500
+    if (!install_branch(old,COUNT(old),(u32)still_limits_v,0xEB000000)) return;
+#else
+    if (!matches(old,COUNT(old))) return;
+#endif
+    write_words(extended,COUNT(extended));
+#ifndef SHUTTER_12500
     auto_shutter_install();
+#endif
 }
 
 /* 3.2-f3, still live view: monit_ae (362010) -> 365344 -> 364060
@@ -110,6 +150,19 @@ void shutter_install(void)
 #define AE_STATE        0xC14707E0u
 volatile u32 meter_fast_hits;
 extern void meter_confirm_v(void);
+
+static int still_meter(u32 program, u32 preview)
+{
+    /* GUI dial P/A/S/M = 1/2/3/4; the AE task uses M/P/A/S = 1/2/3/4.
+     * Only the normal monitor may keep its target through the first half press. */
+    u32 dial=program==1 ? 4 : program-1;
+    u32 key=MEM32(0xC15147C8u);
+    return PAGE_NOW == PHOTO_PAGE && !MOVIE && MEM32(0xC09C3038u) == dial &&
+           MEM32(0xC14696E0u) == program && !MEM8(AE_STATE+0xE6u) &&
+           (key-1u>=3u || (preview && key==1)) && !MEM32(0xC1513908u) &&
+           !MEM32(0xC15147B4u) && !MEM32(0xC15147B8u) &&
+           MEM32(0xC15147C0u) != 2u && !MEM8(0xC1514787u);
+}
 
 /* Saved LR offsets relative to SP at the replaced LDR:
  * 362FD8 pushes 7 registers (LR at +24); 364060 pushes 10 and reserves
@@ -129,11 +182,7 @@ static u32 meter_confirm(u32 profile, u32 state, u32 ratio, const u32 *frame)
         MEM32(profile + 0x0Cu) != 1000u || MEM32(profile + 0x1Cu) != 10u ||
         MEM32(profile + 0x18u) != 132u || MEM32(profile + 0x28u) != 78u)
         return count;
-    if (PAGE_NOW != PHOTO_PAGE || MOVIE || MEM32(0xC09C3038u) != 1u ||
-        MEM32(0xC14696E0u) != 2u || MEM8(state + 0xE6u) != 0u ||
-        MEM32(0xC1513908u) || MEM32(0xC15147B4u) || MEM32(0xC15147B8u) ||
-        MEM32(0xC15147C0u) == 2u || MEM8(0xC1514787u))
-        return count;
+    if (!still_meter(2,0)) return count;
 
     if (MEM32(state + 0x18u) == 1u) ++meter_fast_hits;
     return 2u;
@@ -158,26 +207,180 @@ __asm__(
     ".ltorg\n"
 );
 
-/* Called with dispatch disabled in ext_begin, before its I-cache flush. */
+/* Called with dispatch disabled in ext_begin, before its I-cache flush.
+ * The last word is the only instruction replaced by the branch. */
+static u32 install_branch(const struct word *code, u32 n, u32 dst, u32 op)
+{
+    u32 site=code[n-1].address, delta=dst-site-8u;
+    if ((delta&3u) || delta>=0x02000000u || !matches(code,n-1)) return 0;
+    u32 branch=op|(delta>>2);
+    if (MEM32(VIEW+site)==branch) return 1;
+    if (MEM32(VIEW+site)!=code[n-1].value) return 0;
+    MEM32(VIEW+site)=branch;
+    dcache_drop(site,site+3);
+    return MEM32(VIEW+site)==branch;
+}
+
 u32 meter_fast_install(void)
 {
-    u32 delta = (u32)meter_confirm_v - (AE_CONFIRM_LOAD + 8u);
-    if ((delta & 3u) || delta >= 0x02000000u) return 0;
-    u32 branch = 0xEA000000u | (delta >> 2);
-    if (MEM32(VIEW + 0x362FD8u) != 0xE92D4CF0u ||
-        MEM32(VIEW + 0x364060u) != 0xE92D4FF2u ||
-        MEM32(VIEW + 0x364064u) != 0xE24DD010u ||
-        MEM32(VIEW + 0x3640E0u) != 0xEBFFFBBCu ||
-        MEM32(VIEW + 0x3653C4u) != 0x1BFFFB25u ||
-        MEM32(VIEW + 0x363068u) != 0xE5950018u ||
-        MEM32(VIEW + 0x363070u) != 0xE1500001u ||
-        MEM32(VIEW + 0x36309Cu) != 0xE1500001u) return 0;
-    if (MEM32(VIEW + AE_CONFIRM_LOAD) == branch) return 1;
-    if (MEM32(VIEW + AE_CONFIRM_LOAD) != 0xE5961040u) return 0;
-    MEM32(VIEW + AE_CONFIRM_LOAD) = branch;
-    dcache_drop(AE_CONFIRM_LOAD, AE_CONFIRM_LOAD + 3u);
-    return MEM32(VIEW + AE_CONFIRM_LOAD) == branch;
+    static const struct word code[]={
+        {0x362FD8,0xE92D4CF0},{0x364060,0xE92D4FF2},{0x364064,0xE24DD010},
+        {0x3640E0,0xEBFFFBBC},{0x3653C4,0x1BFFFB25},{0x363068,0xE5950018},
+        {0x363070,0xE1500001},{0x36309C,0xE1500001},{AE_CONFIRM_LOAD,0xE5961040}
+    };
+    return install_branch(code,COUNT(code),(u32)meter_confirm_v,0xEA000000);
 }
+
+#ifdef LUT_PAGE
+/* 3.2-f3 monit_ae -> 365344 -> 364060 -> 363518. Match the capture
+ * program in Bv (Q10), not the rounded shutter label. Do not call the
+ * capture job: even its target calculation writes shared meter state. */
+struct ae_row { s16 bv, av, tv, sv, nd, pad; u32 iris, flags; };
+_Static_assert(sizeof(struct ae_row)==20,"AE program stride");
+#define CAPTURE_LINE ((const volatile struct ae_row *)0xC146F80Cu)
+#define SCENE_BV ((s16)MEM16(0xC14C71F6u))
+extern void preview_v(void);
+volatile u32 preview_ready, preview_on, preview_frames;
+volatile s32 preview_delta;
+volatile u8 manual_meter;
+
+/* Sv = 5 + log2(ISO/100). Normalize in Q15, then take ten binary
+ * fractional bits. The squared mantissa fits in u32; no floating point. */
+static s32 iso_sv(u32 iso)
+{
+    u32 x=(iso<<15)/100;
+    s32 sv=5*1024;
+    while (x>=65536) { x>>=1; sv+=1024; }
+    for (u32 bit=512;bit;bit>>=1) {
+        x=(x*x)>>15;
+        if (x>=65536) { x>>=1; sv+=bit; }
+    }
+    return sv;
+}
+
+__attribute__((used,noinline))
+static s32 preview_target(s32 target, u32 input, u32 state, const u32 *frame, s32 current)
+{
+    /* At the replaced LDRSH the saved LR offsets are 32, 36+52 and
+     * 36+56+24. The monitor and its settings are on the caller's stack. */
+    if (state!=AE_STATE || frame[8]!=0x3640B0 || frame[22]!=0x3653C8 ||
+        frame[29]!=0x3620B0 || input!=(u32)frame+0x370) return target;
+    u32 snap=MEM32(input+0x78);
+    if (MEM32(input+0x74) || snap!=(u32)frame+128 || MEM32(snap+0x10)) goto unavailable;
+    u32 program=MEM32(snap+0x1C), iso=MEM32(snap+0x44);
+    if (program!=1 && !preview_on) goto unavailable;
+    if (program-1u>3u || !still_meter(program,1) || HDR || iso!=MEM32(0xC1401124) ||
+        iso!=MEM32(0xC1469708)) goto unavailable;
+
+    /* 3698F4 compresses only monitor compensation above +1 EV to 75%.
+     * The HUD allows up to +5 EV. Restore the missing quarter once. */
+    s32 ev=(s32)MEM32(snap+0x30);
+    s32 wanted=target-(ev>10 && ev<=50 ? ((ev-10)*256+5)/10 : 0);
+    if ((program==1 || program==4) && MEM32(snap+0x40)-MIN_US>60000000u-MIN_US) goto unavailable;
+    s32 high=CAPTURE_LINE->bv, low=high;
+    const volatile struct ae_row *p=CAPTURE_LINE;
+    for (;; ++p) {
+        if (p==CAPTURE_LINE+100) goto unavailable;
+        s32 a=p->av, sensitivity=p->sv;
+        if (!a && !sensitivity) break;
+        s32 bv=p->bv, t=p->tv;
+        /* S at extended ISO 100 inserts a one-stop gain reset per iris step. */
+        if (sensitivity<=0 || bv!=a+t+p->nd-sensitivity) goto unavailable;
+        if (bv>low) {
+            if (program==4 && sensitivity==5120 && bv-low==1024) continue;
+            goto unavailable;
+        }
+        if (program==1 && (t!=CAPTURE_LINE->tv || a!=CAPTURE_LINE->av)) goto unavailable;
+        /* 36942C: a discrete segment uses the nearer row, not interpolation. */
+        if (p!=CAPTURE_LINE && bv<wanted && wanted<low && (p[-1].flags&0x20))
+            wanted=wanted>(low+bv)/2 ? low : bv;
+        low=bv;
+    }
+    /* 367A10 and 367A84 tag fixed Tv and manual Av independently of
+     * program ID. S can have a locked iris and a clipped +/-170 Tv band. */
+    if (p<CAPTURE_LINE+2) goto unavailable;
+    s32 span=CAPTURE_LINE->tv-p[-1].tv;
+    if (program==4) {
+        if ((u32)span>340 || MEM32(0xC1470B20u)!=0x57FFA801u || MEM32(0xC1470B2Cu)==100) goto unavailable;
+    } else {
+        if (program!=1 && span<=340) goto unavailable;
+        /* Only fixed-ISO M repeats a single Bv outside S. */
+        if ((low==high)!=(program==1 && iso)) goto unavailable;
+    }
+    s32 first=CAPTURE_LINE->sv, last=p[-1].sv;
+    if (!iso) {
+        if (first<5120 || last>13312 || first+(program!=4)>last) goto unavailable;
+    } else {
+        if (iso-3u>6 && iso!=31 && iso!=36) goto unavailable;
+        s32 sv=(iso==36?13:iso==31?12:iso+2)<<10;
+        if (iso==3 && MEM16(0xC1470B24u)==6144) sv=6144;
+        if (first!=sv || last!=sv) goto unavailable;
+    }
+    if (program==1) {
+        /* The monitor target already includes compensation. Read the signed
+         * scene Bv from this sensor frame, before compensation or clipping. */
+        s32 scene=SCENE_BV;
+        if (scene==-32768) goto unavailable;
+        s32 diff=scene>high?scene-high:scene<low?scene-low:0;
+        /* With Auto ISO the displayed speed may still be catching up.
+         * Use its actual value if ready, otherwise only report clipping. */
+        if (!iso) {
+            u32 shown=HUD_AUTO_ISO;
+            if (shown-100u<=25500u) {
+                s32 sv=iso_sv(shown);
+                if (sv<first) sv=first;
+                if (sv>last) sv=last;
+                diff=scene-high+sv-first;
+            }
+        }
+        if(diff>5120) diff=5120;
+        if(diff< -5120) diff= -5120;
+        manual_meter=16+((diff*3+512-(diff<0))>>10);
+        if (!preview_on) return target;
+    } else manual_meter=0;
+    if (wanted>high) wanted=high;
+    if (wanted<low) wanted=low;
+    s32 delta=target-wanted;
+    if (delta>4096) delta=4096;
+    if (delta< -4096) delta= -4096;
+    preview_delta=delta;
+    ++preview_frames;
+    wanted=target-delta;
+    /* Native feedback ignores ratios 91..109. Request the smallest stock
+     * step (72/73 Q10) only outside a quiet band wider than half a step.
+     * Keep the true setpoint in diagnostics and respect the four-stop cap. */
+    s32 error=current-wanted;
+    if (error>=56 && error<144 && delta<=4096-(144-error)) return current-144;
+    if (error<=-56 && error> -152 && delta>=-4096+(152+error)) return current+152;
+    return wanted;
+unavailable:
+    manual_meter=0;
+    return target;
+}
+
+/* Only r0 feeds the native ratio calculation; the following SUB and
+ * double conversion at 18CD40 do not consume incoming condition flags. */
+__asm__(
+    ".text\n.balign 4\n.global preview_v\npreview_v:\n"
+    "  push {r1-r3,r12,lr}\n"
+    "  mrs r12,cpsr\n"
+    "  push {r4,r5,r12}\n"  /* fifth argument: live Bv, before SUB at 3635CC */
+    "  ldrsh r0,[r5]\n"
+    "  mov r1,r6\n"
+    "  mov r2,r7\n"
+    "  add r3,sp,#32\n"
+    "  bl preview_target\n"
+    "  pop {r4,r5,r12}\n"
+    "  msr cpsr_f,r12\n"
+    "  pop {r1-r3,r12,lr}\n"
+    "  ldr pc,=0x003635CC\n.ltorg\n"
+);
+
+void preview_install(void)
+{
+    preview_on=preview_ready=install_branch(preview_code,COUNT(preview_code),(u32)preview_v,0xEA000000);
+}
+#endif
 
 /* 3.2-f3 screen task only. 28930 and 289A0 set r4=165, r5=0xC9
  * after a repeating draw. A timeout at 288D4 reuses the previous event
@@ -196,7 +399,7 @@ volatile u32 es_wait_count, es_early_count;
 
 static int photo_repeat(void)
 {
-    return PAGE_NOW == PHOTO_PAGE && !MOVIE &&
+    return PAGE_NOW == PHOTO_PAGE && !MOVIE && (sp_wait_ms || MEM32(0xC15147C8u)-1u>=3u) &&
            MEM32(0xC1417DCCu) == ES_REPEAT_FN && MEM8(0xC1417DD4u) == 1u &&
            (MEM32(0xC1417DD0u) & 1u) && !MEM32(0xC1424B10u) &&
            !MEM32(0xC151475Cu) && !MEM32(0xC15147B4u) && !MEM32(0xC15147B8u) &&
@@ -246,21 +449,11 @@ static s32 es_screen_wait(u32 id, u32 bits, u32 mode, u32 *events, s32 timeout)
 
 u32 es_refresh_install(void)
 {
-    u32 delta = (u32)es_screen_wait - (ES_WAIT_SITE + 8u);
-    if ((delta & 3u) || delta >= 0x02000000u) return 0;
-    u32 branch = 0xEB000000u | (delta >> 2);
-    if (MEM32(VIEW + 0x288C4u) != 0xEB0F23C0u ||
-        MEM32(VIEW + 0x288CCu) != 0xE58D4000u ||
-        MEM32(VIEW + 0x288D0u) != 0xEB0335AFu ||
-        MEM32(VIEW + 0x288D8u) != 0xE1B07000u ||
-        MEM32(VIEW + 0x288F4u) != 0xE3770032u ||
-        MEM32(VIEW + 0x28930u) != 0xE3A040A5u ||
-        MEM32(VIEW + 0x289A0u) != 0xE3A040A5u ||
-        MEM32(VIEW + 0x12991Cu) != 0xC15147F8u ||
-        MEM32(VIEW + 0x7DA90u) != 0xC1406890u) return 0;
-    if (MEM32(VIEW + ES_WAIT_SITE) == branch) return 1;
-    if (MEM32(VIEW + ES_WAIT_SITE) != 0xEB05B436u) return 0;
-    MEM32(VIEW + ES_WAIT_SITE) = branch;
-    dcache_drop(ES_WAIT_SITE, ES_WAIT_SITE + 3u);
-    return MEM32(VIEW + ES_WAIT_SITE) == branch;
+    static const struct word code[]={
+        {0x288C4,0xEB0F23C0},{0x288CC,0xE58D4000},{0x288D0,0xEB0335AF},
+        {0x288D8,0xE1B07000},{0x288F4,0xE3770032},{0x28930,0xE3A040A5},
+        {0x289A0,0xE3A040A5},{0x12991C,0xC15147F8},{0x7DA90,0xC1406890},
+        {ES_WAIT_SITE,0xEB05B436}
+    };
+    return install_branch(code,COUNT(code),(u32)es_screen_wait,0xEB000000);
 }

@@ -1,0 +1,41 @@
+{
+  "model": "Offline ARM. Synthetic gains; no ISP pixels or DMA timing.",
+  "firmware": "50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+  "prior": "f4a7708480a7a2b5f0385f78373a08b3478bf5c925d6a7fea0a014abe1126c80",
+  "region": "ec0d3b5b893a64d42b0a5b8a55001b1dd9c344424ef466f55db83917f4ff575c",
+  "arm": {
+    "baselines": {
+      "f3:100->1600": {
+        "mixed": "0xff0030",
+        "expected": "0x30",
+        "submitted": 1234,
+        "overwritten": 900
+      },
+      "V57:100->1600": {
+        "mixed": "0xff0030",
+        "expected": "0x30",
+        "submitted": 1234,
+        "overwritten": 900
+      },
+      "f3:1600->100": {
+        "mixed": "0x20",
+        "expected": "0xff0020",
+        "submitted": 1234,
+        "overwritten": 900
+      },
+      "V57:1600->100": {
+        "mixed": "0x20",
+        "expected": "0xff0020",
+        "submitted": 1234,
+        "overwritten": 900
+      }
+    },
+    "stable": 22,
+    "single": 110,
+    "multiple": 22,
+    "combinations": 264,
+    "bypass": 17,
+    "direct": 15,
+    "new_global_stores": 0
+  }
+}

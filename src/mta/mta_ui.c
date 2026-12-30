@@ -26,9 +26,14 @@
 /* 0xc00..0x2fff now holds the card bank. Stream ZIP in the former
  * 8-slot bank, aligned inside the gap between M9 and its gamma tables. */
 #define MTA_LOG_MAX   0x0C00u
-#define MTA_ZIP_BUF   0x4164D780u  /* reserve 0x164d700..d77f for Standard */
+#define MTA_ZIP_BUF   0x4164D780u  /* follows photo guides and shutter labels */
+#ifdef ISP_CODE
+_Static_assert(ISP_CODE>=0x0164D980u && ISP_CODE<=0x0164DF00u,"Invalid ISP code boundary");
+#define MTA_ZIP_SIZE  (VIEW+ISP_CODE-MTA_ZIP_BUF)
+#else
 #define MTA_ZIP_SIZE  0x0780u
 _Static_assert(MTA_ZIP_BUF+MTA_ZIP_SIZE==0x4164DF00u,"ZIP overlaps M9");
+#endif
 #else
 #define MTA_LOG_MAX   0x1000u
 #define MTA_ZIP_BUF   (MTA_RAM + 0x1000u)
@@ -88,25 +93,27 @@ void mta_set_target_file(const char *path) {
     g_target_path[i] = 0;
 }
 
-static volatile uint32_t g_job_kind; /* 0 none, 1 ble+dcim scan, 2 flush_log, 3 ble_handshake, 4 tcp_slice */
+static volatile uint32_t g_job_kind; /* 1 scan, 2 flush, 3 handshake, 4 TCP, 5 re-offer */
 static volatile uint32_t g_stop;
-static volatile uint32_t g_scan_only;
-static volatile uint32_t g_skip_ble_scan;
+static volatile uint8_t g_scan_only;
+static volatile uint8_t g_skip_ble_scan;
 static volatile uint32_t g_mode;
 static volatile uint32_t g_dev_idx;
 static volatile uint32_t g_ap_wait_t0;
 static volatile uint32_t g_last_wst;  /* 0 unset, else wst + 1 */
-static volatile uint32_t g_saw_ap_up;
-static volatile uint32_t g_mta_owns_ap;
+static volatile uint8_t g_saw_ap_up;
+static volatile uint8_t g_mta_owns_ap;
 static volatile uint32_t g_stop_wait_t0;
-static volatile uint32_t g_handshake_done;
+static volatile uint8_t g_handshake_done;
+static volatile uint8_t g_reoffer_cnt;
+static volatile uint32_t g_last_offer_t0;
+static char g_sender_id[17];
 static volatile int32_t  g_srv_fd;    /* 0 closed, else fd + 1 */
 static volatile int32_t  g_ws_fd;     /* 0 closed, else fd + 1 */
 static volatile uint32_t g_ws_stage;  /* 0 wait ws, 1 wait vn ack, 2 wait status, 3 dl done */
 static volatile uint32_t g_dl_done_t0;
 static volatile uint32_t g_srv_t0;
 static volatile uint32_t g_worker_busy;
-static int32_t g_cpu2_patch_rc;
 
 /* ----------------------------------------------------------- \MTA.LOG (SD root) */
 #ifndef LUT_COLD
@@ -232,6 +239,29 @@ static int trim_copy(char *dst, int cap, const char *src, int max_in) {
     return n;
 }
 
+/* Use the entire SD file for both passes, including Live frames and audio
+ * after the JPEG end marker. The DCF photo length is not sufficient. */
+static u32 prepare_file(int index) {
+    mta_file_item *fi = &g_files[index];
+    u32 fh[4] = {0};
+    if (file_open(fh, fi->path, 0u)) return 0;
+    u32 sz = file_size(fh);
+    file_close(fh);
+    const char *bn = fi->path;
+    for (const char *p = bn; *p; p++)
+        if (*p == '\\' || *p == '/') bn = p + 1;
+    size_t len = mta_strlen(bn);
+    if (!sz || len < 4 || len + 3 > sizeof(fi->name)) return 0;
+    fi->name[0] = (char)('0' + index);
+    fi->name[1] = '/';
+    mta_memcpy(fi->name + 2, bn, len + 1);
+    const char *ext = bn + len - 3;
+    int video = (ext[0] == 'M' || ext[0] == 'm') && (ext[1] == 'P' || ext[1] == 'p') && ext[2] == '4';
+    mta_strcopy(fi->mime, video ? "video/mp4" : "image/jpeg", sizeof(fi->mime));
+    fi->size = sz;
+    return sz;
+}
+
 static int scan_latest_dcim_files(int max_files) {
     if (max_files > 10) max_files = 10;
     mta_memset(g_files, 0, sizeof(g_files));
@@ -239,39 +269,11 @@ static int scan_latest_dcim_files(int max_files) {
     mta_st.total_bytes = 0;
 
     if (g_target_path[0] != 0) {
-        u32 fh[4] = {0, 0, 0, 0};
-        if (file_open(fh, g_target_path, 0u) == 0) {
-            u32 sz = file_size(fh);
-            file_close(fh);
-            if (sz > 0) {
-                mta_file_item *fi = &g_files[0];
-                mta_strcopy(fi->path, g_target_path, sizeof(fi->path));
-                const char *bn = g_target_path;
-                for (const char *p = g_target_path; *p; p++) {
-                    if (*p == '\\' || *p == '/') bn = p + 1;
-                }
-                int zn = 0;
-                fi->name[zn++] = '0';
-                fi->name[zn++] = '/';
-                for (int k = 0; bn[k] && zn + 1 < (int)sizeof(fi->name); k++)
-                    fi->name[zn++] = bn[k];
-                fi->name[zn] = 0;
-                int bl = (int)mta_strlen(bn);
-                if (bl >= 4 && (bn[bl - 3] == 'M' || bn[bl - 3] == 'm') &&
-                    (bn[bl - 2] == 'P' || bn[bl - 2] == 'p') && bn[bl - 1] == '4')
-                    mta_strcopy(fi->mime, "video/mp4", sizeof(fi->mime));
-                else
-                    mta_strcopy(fi->mime, "image/jpeg", sizeof(fi->mime));
-                fi->size = sz;
-                mta_st.file_count = 1;
-                mta_st.total_bytes = sz;
-                log_raw("TARGET FILE#0 path="); log_raw(fi->path);
-                log_raw(" size="); log_dec(sz); log_nl();
-                g_target_path[0] = 0;
-                return 1;
-            }
-        }
+        mta_strcopy(g_files[0].path, g_target_path, sizeof(g_files[0].path));
         g_target_path[0] = 0;
+        mta_st.total_bytes = prepare_file(0);
+        mta_st.file_count = mta_st.total_bytes != 0;
+        return (int)mta_st.file_count; /* Never substitute a different photo. */
     }
 
     FW_DCF_SCAN(0);
@@ -307,28 +309,8 @@ static int scan_latest_dcim_files(int max_files) {
         for (int k = 0; ext[k]; k++) fi->path[p++] = ext[k];
         fi->path[p] = 0;
 
-        /* Verify on SD card and read exact file size */
-        u32 fh[4] = {0, 0, 0, 0};
-        if (file_open(fh, fi->path, 0u) != 0) continue;
-        u32 sz = file_size(fh);
-        file_close(fh);
+        u32 sz = prepare_file(count);
         if (sz == 0) continue;
-
-        /* Build ZIP entry name: "<idx>/<name>.<ext>" */
-        int zn = 0;
-        fi->name[zn++] = (char)('0' + count);
-        fi->name[zn++] = '/';
-        for (int k = 0; name[k] && zn + 1 < (int)sizeof(fi->name); k++) fi->name[zn++] = name[k];
-        if (zn + 1 < (int)sizeof(fi->name)) fi->name[zn++] = '.';
-        for (int k = 0; ext[k] && zn + 1 < (int)sizeof(fi->name); k++) fi->name[zn++] = ext[k];
-        fi->name[zn] = 0;
-
-        if ((ext[0] == 'M' || ext[0] == 'm') && (ext[1] == 'P' || ext[1] == 'p') && ext[2] == '4')
-            mta_strcopy(fi->mime, "video/mp4", sizeof(fi->mime));
-        else
-            mta_strcopy(fi->mime, "image/jpeg", sizeof(fi->mime));
-
-        fi->size = sz;
         total_bytes += sz;
         log_raw("  FILE#"); log_dec((uint32_t)count);
         log_raw(" path="); log_raw(fi->path);
@@ -407,14 +389,17 @@ static int m1_file_rd(void *ctx, int idx, uint32_t off, uint8_t *buf, int len) {
             u32 res[2];
             g_rd_fh[1] = off;
             g_rd_fh[2] = 0u;
-            file_seek(g_rd_fh, 0u, res);
+            if (file_seek(g_rd_fh, 0u, res)) {
+                file_close(g_rd_fh);
+                return -2;
+            }
         }
         g_rd_open = 1u;
         g_rd_idx = idx;
         g_rd_pos = off;
     }
-    file_read(g_rd_fh, buf, (u32)len);
-    int got = (int)g_rd_fh[3];
+    int got = file_read(g_rd_fh, buf, (u32)len) ? -1 : (int)g_rd_fh[3];
+    if (got > len) got = -1;
     if (got > 0) g_rd_pos += (uint32_t)got;
     if (got <= 0 || g_rd_pos >= g_files[idx].size)
         m1_file_rd_close();
@@ -447,6 +432,8 @@ int mta_get_dev_label(uint32_t idx, char *out, int cap) {
     else if (d->brand_id >= 41 && d->brand_id <= 45) pfx = "1+ ";
     else if (d->brand_id >= 10 && d->brand_id <= 19) pfx = "OP ";
     else if (d->brand_id >= 20 && d->brand_id <= 29) pfx = "VV ";
+    else if ((d->brand_id >= 140 && d->brand_id <= 149) || (d->brand_id >= 80 && d->brand_id <= 89)) pfx = "HR ";
+    else if (d->brand_id >= 50 && d->brand_id <= 59) pfx = "MZ ";
 
     int p = 0;
     while (*pfx && p + 1 < cap) out[p++] = *pfx++;
@@ -498,11 +485,11 @@ void mta_start_scan(void) {
     post_job(1);
 }
 
-void mta_start_send(uint32_t mode, uint32_t dev_idx) {
+static void start_send(uint32_t mode, uint32_t dev_idx, int selected) {
     if (mta_st.state >= 1 && mta_st.state <= 4) return;
     g_stop = 0;
     g_scan_only = 0;
-    g_skip_ble_scan = 0;
+    g_skip_ble_scan = selected;
     g_mode = mode;
     g_dev_idx = dev_idx;
     g_saw_ap_up = 0;
@@ -513,33 +500,21 @@ void mta_start_send(uint32_t mode, uint32_t dev_idx) {
     mta_st.err = 0;
     mta_st.sent_bytes = 0;
     mta_st.state = 1;
+    g_reoffer_cnt = 0;
+    g_last_offer_t0 = 0;
+    g_sender_id[0] = 0;
     log_env_header("YI M1 MTA SESSION START");
     seed_rng();
     post_job(1);
 }
 
+void mta_start_send(uint32_t mode, uint32_t dev_idx) {
+    start_send(mode, dev_idx, 0);
+}
+
 void mta_start_send_dev(uint32_t mode, uint32_t dev_idx) {
-    if (mta_st.state >= 1 && mta_st.state <= 4) return;
-    if (dev_idx >= mta_st.dev_count || !g_devs[dev_idx].is_mta) {
-        mta_start_send(mode, 0);
-        return;
-    }
-    g_stop = 0;
-    g_scan_only = 0;
-    g_skip_ble_scan = 1;
-    g_mode = mode;
-    g_dev_idx = dev_idx;
-    g_saw_ap_up = 0;
-    g_last_wst = 0;
-    g_handshake_done = 0;
-    g_ws_stage = 0;
-    g_dl_done_t0 = 0;
-    mta_st.err = 0;
-    mta_st.sent_bytes = 0;
-    mta_st.state = 1;
-    log_env_header("YI M1 MTA DIRECT SEND");
-    seed_rng();
-    post_job(1);
+    if (dev_idx < mta_st.dev_count && g_devs[dev_idx].is_mta)
+        start_send(mode, dev_idx, 1);
 }
 
 void mta_stop(void) {
@@ -598,7 +573,7 @@ void mta_tick(uint32_t restarted) {
             if (now_ms() - g_stop_wait_t0 < 3000u) return;
         }
         g_stop_wait_t0 = 0;
-        mta_log("Starting SoftAP SSID=" MTA_AP_SSID " PSK=" MTA_AP_PSK " IP=" MTA_AP_IP);
+        mta_log("Starting SoftAP");
         int ap_ok = m1_wifi_start_ap(MTA_AP_SSID, MTA_AP_PSK);
         if (ap_ok == 1) g_mta_owns_ap = 1;
         log_raw("SoftAP start ret="); log_sdec(ap_ok);
@@ -672,7 +647,7 @@ void mta_tick(uint32_t restarted) {
                 close_sockets();
                 m1_wifi_uninstall_cpu2_p2p_hook();
                 mta_log("Server stopped/timeout");
-                mta_st.state = (mta_st.sent_bytes > 0) ? 5 : 6;
+                mta_st.state = g_ws_stage == 3 ? 5 : 6;
                 post_job(2);
                 return;
             }
@@ -683,9 +658,61 @@ void mta_tick(uint32_t restarted) {
                 post_job(2);
                 return;
             }
+            if (wst == 1 && g_ws_fd <= 0 && mta_st.mta_count && g_reoffer_cnt < 3 &&
+                g_last_offer_t0 && now_ms() - g_last_offer_t0 >= 8000u) {
+                g_reoffer_cnt++;
+                post_job(5);
+                return;
+            }
             post_job(4);
         }
     }
+}
+
+/* The BLE offer and WebSocket request must identify the same sender. */
+static const char *sender_id(void) {
+    if (!g_sender_id[0]) {
+        char mac[18];
+        m1_wifi_get_mac_str(mac);
+        unsigned p = 0;
+        for (unsigned i = 0; i < 17; i++)
+            if (mac[i] != ':') g_sender_id[p++] = mac[i];
+        mta_memcpy(g_sender_id + 12, "a1b2", 5);
+    }
+    return g_sender_id;
+}
+
+static int offer(uint32_t idx) {
+    char mac[18];
+    m1_wifi_get_mac_str(mac);
+    int rc = m1_ble_handshake(&g_devs[idx], &g_rng, sender_id(), MTA_AP_SSID, MTA_AP_PSK,
+                              mac, MTA_PORT_DEFAULT, m1_wifi_get_freq_mhz(), "YI M1",
+                              mta_st.file_count, &g_peer_info, &g_stop, mta_log);
+    log_raw("GATT DEV#"); log_dec(idx); log_raw(" rc="); log_sdec(rc); log_nl();
+    return rc;
+}
+
+/* A rescan can reorder the device list. A rotated address is only usable
+ * when exactly one matching sender ID was advertised. */
+static void refresh_target(uint32_t idx) {
+    mta_scan_diag diag;
+    mta_ble_dev old;
+    mta_memcpy(&old, &g_devs[idx], sizeof(old));
+    int n = m1_ble_scan(g_devs, MTA_BLE_MAX_DEVS, 2500, &g_stop, g_raw_evs, &diag, mta_log);
+    mta_st.dev_count = n > 0 ? (uint32_t)n : 0;
+    int match = -1;
+    uint32_t count = 0;
+    for (int i = 0; i < n; i++) {
+        const mta_ble_dev *d = &g_devs[i];
+        if (!d->is_mta) continue;
+        count++;
+        if (mta_memcmp(old.addr, d->addr, 6) == 0 ||
+            (old.sender_id[0] && mta_strncmp(old.sender_id, d->sender_id, 5) == 0))
+            match = match == -1 ? i : -2;
+    }
+    mta_st.mta_count = count;
+    g_dev_idx = match >= 0 ? (uint32_t)match : MTA_BLE_MAX_DEVS;
+    if (match >= 0 && !g_stop) offer((uint32_t)match);
 }
 
 /* Short non-blocking slice executed inside the worker task */
@@ -744,65 +771,23 @@ void mta_step(void) {
         }
     } else if (kind == 2) {
         mta_log_flush_sync();
-    } else if (kind == 3) {
-        char mac[18];
-        m1_wifi_get_mac_str(mac);
-        /* Let shared 2.4 GHz Wi-Fi/BT radio finish starting SoftAP before BLE connect */
-        for (int s = 0; s < 10 && !g_stop; s++) dly_tsk(100);
-        {
-            uint32_t st2[7];
-            m1_wifi_get_cpu2_p2p_status(st2);
-            log_raw("CPU2 patch_rc="); log_sdec(g_cpu2_patch_rc);
-            log_raw(" cpu2_booted="); log_dec(*(volatile uint32_t *)0xC0A02100u);
-            log_nl();
-            log_raw("CPU2 P2P_IE magic="); log_hex(st2[0], 8);
-            log_raw(" calls="); log_dec(st2[1]);
-            log_raw(" rc_bss="); log_sdec((int32_t)st2[2]);
-            log_raw(" rc_iov="); log_sdec((int32_t)st2[3]);
-            log_raw(" rc_mac="); log_sdec((int32_t)st2[4]);
-            log_nl();
-            mta_log_flush_sync();
+    } else if (kind == 3 || kind == 5) {
+        /* SoftAP shares the radio with BLE. Only the first offer needs this wait. */
+        if (kind == 3) {
+            for (int s = 0; s < 10 && !g_stop; s++) dly_tsk(100);
+            log_raw("P2P freq="); log_dec(m1_wifi_get_freq_mhz()); log_nl();
         }
-        if (g_skip_ble_scan && g_dev_idx < mta_st.dev_count && g_devs[g_dev_idx].is_mta) {
+        if (g_skip_ble_scan) {
             uint32_t i = g_dev_idx;
-            log_raw("GATT handshake (selected) DEV#"); log_dec(i);
-            log_raw(" "); log_mac6(g_devs[i].addr);
-            log_raw(" name=\""); log_raw(g_devs[i].name); log_raw("\""); log_nl();
-            int hrc = m1_ble_handshake(&g_devs[i], &g_rng, "a1b2",
-                                       MTA_AP_SSID, MTA_AP_PSK, mac,
-                                       MTA_PORT_DEFAULT, &g_peer_info,
-                                       &g_stop, mta_log);
-            log_raw("GATT handshake rc="); log_sdec(hrc); log_nl();
-            if ((hrc == -12 || hrc == -16) && !g_stop) {
-                mta_log("GATT retry #1 after 500ms");
-                dly_tsk(500);
-                hrc = m1_ble_handshake(&g_devs[i], &g_rng, "a1b2",
-                                       MTA_AP_SSID, MTA_AP_PSK, mac,
-                                       MTA_PORT_DEFAULT, &g_peer_info,
-                                       &g_stop, mta_log);
-                log_raw("GATT retry #1 rc="); log_sdec(hrc); log_nl();
-            }
-            if ((hrc == -12 || hrc == -16) && !g_stop) {
-                mta_log("GATT RPA refresh rescan (2.5s)");
-                dly_tsk(500);
-                mta_scan_diag diag;
-                int rn = m1_ble_scan(g_devs, MTA_BLE_MAX_DEVS, 2500, &g_stop,
-                                     g_raw_evs, &diag, mta_log);
-                mta_st.dev_count = (rn > 0) ? (uint32_t)rn : 0;
-                uint32_t mc = 0;
-                for (int k = 0; k < rn; k++) if (g_devs[k].is_mta) mc++;
-                mta_st.mta_count = mc;
-                for (int k = 0; k < rn && !g_stop; k++) {
-                    if (!g_devs[k].is_mta) continue;
-                    log_raw("GATT retry #2 DEV#"); log_dec((uint32_t)k);
-                    log_raw(" "); log_mac6(g_devs[k].addr);
-                    log_raw(" name=\""); log_raw(g_devs[k].name); log_raw("\""); log_nl();
-                    hrc = m1_ble_handshake(&g_devs[k], &g_rng, "a1b2",
-                                           MTA_AP_SSID, MTA_AP_PSK, mac,
-                                           MTA_PORT_DEFAULT, &g_peer_info,
-                                           &g_stop, mta_log);
-                    log_raw("GATT retry #2 rc="); log_sdec(hrc); log_nl();
-                    break;
+            if (!g_stop && i < mta_st.dev_count && g_devs[i].is_mta) {
+                int rc = offer(i);
+                if (kind == 3 && (rc == -12 || rc == -16) && !g_stop) {
+                    dly_tsk(500);
+                    if (!g_stop) rc = offer(i);
+                    if ((rc == -12 || rc == -16) && !g_stop) {
+                        dly_tsk(500);
+                        if (!g_stop) refresh_target(i);
+                    }
                 }
             }
         } else {
@@ -810,17 +795,14 @@ void mta_step(void) {
             for (uint32_t i = 0; i < mta_st.dev_count && tries < 4 && !g_stop; i++) {
                 if (!g_devs[i].is_mta) continue;
                 tries++;
-                log_raw("GATT handshake target DEV#"); log_dec(i);
-                log_raw(" "); log_mac6(g_devs[i].addr);
-                log_raw(" name=\""); log_raw(g_devs[i].name); log_raw("\""); log_nl();
-                int hrc = m1_ble_handshake(&g_devs[i], &g_rng, "a1b2",
-                                           MTA_AP_SSID, MTA_AP_PSK, mac,
-                                           MTA_PORT_DEFAULT, &g_peer_info,
-                                           &g_stop, mta_log);
-                log_raw("GATT handshake rc="); log_sdec(hrc); log_nl();
-                if (hrc == 0) break;
+                if (!offer(i)) {
+                    g_dev_idx = i;
+                    g_skip_ble_scan = 1;
+                    break;
+                }
             }
         }
+        g_last_offer_t0 = now_ms();
         mta_log_flush_sync();
     } else if (kind == 4) {
         int err = 0;
@@ -856,21 +838,8 @@ void mta_step(void) {
             int alen = 16;
             mta_memset(&cli_sa, 0, sizeof(cli_sa));
             int cli = m1_accept(sfd, &cli_sa, &alen, &err);
-            uint32_t ip = cli_sa.sin_addr;
             log_raw("accept() = "); log_sdec(cli);
-            log_raw(" ip="); log_dec(ip & 0xFFu); log_ch('.');
-            log_dec((ip >> 8) & 0xFFu); log_ch('.');
-            log_dec((ip >> 16) & 0xFFu); log_ch('.');
-            log_dec((ip >> 24) & 0xFFu);
             log_raw(" err="); log_sdec(err); log_nl();
-            dev_log_begin("MTA");
-            dev_log_str("accept fd="); dev_log_s32(cli);
-            dev_log_str(" ip="); dev_log_u32(ip & 0xFFu); dev_log_str(".");
-            dev_log_u32((ip >> 8) & 0xFFu); dev_log_str(".");
-            dev_log_u32((ip >> 16) & 0xFFu); dev_log_str(".");
-            dev_log_u32((ip >> 24) & 0xFFu);
-            dev_log_str(" err="); dev_log_s32(err);
-            dev_log_end(1);
             if (cli >= 0) {
                 mta_tls_conn *tls = (g_ws_fd <= 0) ? MTA_TLS_WS : MTA_TLS_DL;
                 uint32_t t0 = now_ms();
@@ -919,8 +888,14 @@ void mta_step(void) {
                         dev_log_end(1);
                         mta_tls_close(tls);
                         m1_closesocket(cli, &err);
-                        g_ws_stage = 3;
-                        g_dl_done_t0 = now_ms();
+                        if (zrc == 0) {
+                            g_ws_stage = 3;
+                            g_dl_done_t0 = now_ms();
+                        } else {
+                            close_sockets();
+                            mta_st.err = zrc;
+                            mta_st.state = 6;
+                        }
                     } else {
                         mta_tls_close(tls);
                         m1_closesocket(cli, &err);
@@ -960,7 +935,7 @@ void mta_step(void) {
                         mta_strncmp(mname, "versionNegotiation", 18) == 0 &&
                         g_ws_stage == 1) {
                         char tx[512];
-                        int tn = mta_fmt_send_request(1, "1001", "a1b2", "YI M1",
+                        int tn = mta_fmt_send_request(1, "1001", sender_id(), "YI M1",
                                                       g_files, (int)mta_st.file_count,
                                                       tx, sizeof(tx));
                         if (tn > 0) {
@@ -977,7 +952,7 @@ void mta_step(void) {
                         int stype = 0;
                         if (json && mta_json_get_int(json, "type", &stype) == 0) {
                             log_raw("WS status type="); log_sdec(stype); log_nl();
-                            if (stype == 1) {
+                            if (stype == 1 && g_ws_stage == 3) {
                                 mta_log("TRANSFER COMPLETE");
                                 close_sockets();
                                 mta_st.state = 5;

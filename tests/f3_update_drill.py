@@ -7,7 +7,7 @@ import gc
 import sys
 from pathlib import Path
 
-from test_isp_f3 import build, check_image, decode, inputs
+from test_isp_f3 import build, check_image, decode, inputs, pack
 
 
 def refs(mc, segments):
@@ -33,7 +33,7 @@ def main_writes(main):
             ['write FIRM sector 0x0 n=0x100 (data)'])
 
 
-def full_drill(b, mc, orig, raw, old, new, emit):
+def full_drill(b, mc, orig, raw, old, new, emit, source_name='f3'):
     fw = mc.Firmware(orig)
     m0, nd1, ipl, ptbl = (bytes(fw.rec(k).body) for k in ('MAIN', 'ND1', 'IPL', 'PTBL'))
     m1 = bytes(mc.Firmware(raw).rec('MAIN').body)
@@ -49,13 +49,13 @@ def full_drill(b, mc, orig, raw, old, new, emit):
     plan = [f'write FIRM sector {b.ND1_LBA//512:#x} n={len(nd_bytes)//512:#x} (data)'] + main_writes(m0)
     assert ref.ops == plan
     assert len(plan) == 59
-    emit('Base 3.2-f3: ' + build.sha(orig))
+    emit('Base ' + source_name + ': ' + build.sha(orig))
     emit('Full ISP candidate: ' + build.sha(raw))
     emit('ND1 write including trailing 512 bytes in FIRM checked against stock 3.2-cn.')
 
     # Every route gets a new in-memory NAND and a clean updater session.
     for name, pkg, source, target, running, expected in [
-            ('f3 -> ISP', raw, m0, m1, old, new), ('ISP -> f3', orig, m1, m0, new, old)]:
+            (source_name+' -> ISP', raw, m0, m1, old, new), ('ISP -> '+source_name, orig, m1, m0, new, old)]:
         with b.CodeOf(running):
             for route in ('menu', 'startup'):
                 if route == 'menu':
@@ -66,6 +66,7 @@ def full_drill(b, mc, orig, raw, old, new, emit):
                     assert 'success' in result, result
                 assert c.e.read_bytes(0x262d4, 4) == running['text'][0x242d4:0x242d8]
                 assert c.e.read_bytes(0x3d751c, 4) == running['text'][0x3d551c:0x3d5520]
+                assert c.e.read_bytes(0x3d7fe0, 4) == running['text'][0x3d5fe0:0x3d5fe4]
                 assert c.ops == plan, c.ops
                 assert bytes(c.ipl_raw) == ipl and bytes(c.ptbl) == ptbl
                 assert c.firm(0, len(target)) == target and c.firm(b.ND1_LBA, len(nd_bytes)) == nd_bytes
@@ -231,6 +232,7 @@ def main():
     parser.add_argument('--upstream', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--full', action='store_true')
+    parser.add_argument('--installed', type=Path, help='Additional installed ISP v1, v1.3 or v1.4 full image to simulate')
     args = parser.parse_args()
     if not __debug__:
         raise ValueError('Assertions are required')
@@ -241,12 +243,19 @@ def main():
     _, raw, orig, manifest = inputs(mc, upstream, out, args.full)
     old, new = decode(mc, orig), decode(mc, raw)
     check_image(mc, old, new, manifest)
+    if args.installed:
+        assert args.full and manifest['gain_base'] == pack.V1
+        previous = args.installed.read_bytes()
+        source_name = {pack.V1: 'ISP v1', pack.V13: 'ISP v1.3', pack.V14: 'ISP v1.4'}[build.sha(previous)]
+        pack.verify(mc, previous, orig)
     with (out/'f3_update_drill.txt').open('w', encoding='utf8') as log:
         def emit(text):
             print(text, flush=True)
             print(text, file=log, flush=True)
         if args.full:
             full_drill(b, mc, orig, raw, refs(mc, old), refs(mc, new), emit)
+            if args.installed:
+                full_drill(b, mc, previous, raw, refs(mc, decode(mc, previous)), refs(mc, new), emit, source_name)
         else:
             drill(b, mc, out, orig, raw, refs(mc, old), refs(mc, new), emit)
 

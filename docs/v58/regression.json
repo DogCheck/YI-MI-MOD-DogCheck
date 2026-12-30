@@ -1,0 +1,324 @@
+{
+  "sha256": "50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+  "gamma": "TNCS author 2048 (M1 31cn Isp Color Nr.c)",
+  "model": "Synthetic inputs; no ISP pixels or DMA timing",
+  "arm_header_bytes_verified": 5200,
+  "awb": 52,
+  "unaffected": 138,
+  "isp": 192,
+  "fat32": {
+    "shots": [
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          561
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          561
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      },
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          453,
+          512,
+          512,
+          688
+        ],
+        "dng_neutral": [
+          256,
+          453,
+          512,
+          512,
+          256,
+          688
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      },
+      {
+        "mode": 39,
+        "wb": 1,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          433,
+          512,
+          512,
+          493
+        ],
+        "dng_neutral": [
+          256,
+          433,
+          512,
+          512,
+          256,
+          493
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          561
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          561
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      },
+      {
+        "mode": 1,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          438,
+          512,
+          512,
+          452
+        ],
+        "dng_neutral": [
+          256,
+          438,
+          512,
+          512,
+          256,
+          452
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      }
+    ],
+    "spare": {
+      "0xf5d50": 7696,
+      "0x121930": 14040,
+      "0xf5ca4": 6612,
+      "0x120d0c": 8064
+    },
+    "switches": 18615
+  },
+  "exfat": {
+    "shots": [
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          561
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          561
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      },
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          453,
+          512,
+          512,
+          688
+        ],
+        "dng_neutral": [
+          256,
+          453,
+          512,
+          512,
+          256,
+          688
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      },
+      {
+        "mode": 39,
+        "wb": 1,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          433,
+          512,
+          512,
+          493
+        ],
+        "dng_neutral": [
+          256,
+          433,
+          512,
+          512,
+          256,
+          493
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          561
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          561
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      },
+      {
+        "mode": 1,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          438,
+          512,
+          512,
+          452
+        ],
+        "dng_neutral": [
+          256,
+          438,
+          512,
+          512,
+          256,
+          452
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408
+      }
+    ],
+    "spare": {
+      "0xf5d50": 7696,
+      "0x121930": 14040,
+      "0xf5ca4": 6612,
+      "0x120d0c": 8064
+    },
+    "switches": 20588
+  },
+  "warnings": [
+    "a second try in the same session overwrites the boot loader block (every package with an IPL record does this, the official one too): after a failed write do NOT start the update again and do NOT remove the battery; follow section 8 of notes/boot_safety.md"
+  ],
+  "update": [
+    "Base 3.2-f3: c3fbfc8875e734e68c2e18688a6dd17ddfe3687257bf85c9c72da93ac5a2d84a",
+    "Full ISP candidate: 50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+    "ND1 write including trailing 512 bytes in FIRM checked against stock 3.2-cn.",
+    "3.2-f3 -> ISP (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "3.2-f3 -> ISP (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> 3.2-f3 (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> 3.2-f3 (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "battery 49: rejected (-2), no writes.",
+    "truncated: rejected (-1), no writes.",
+    "extra bytes: rejected (-1), no writes.",
+    "BLOCKER: simulated power cut after write 2/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 30/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 58/59: invalid MAIN, IPL Decode Error.",
+    "OFFLINE ONLY. Full update is not atomic. Rollback tests require a working MAIN.",
+    "Base V57 f3 TNCS: f4a7708480a7a2b5f0385f78373a08b3478bf5c925d6a7fea0a014abe1126c80",
+    "Full ISP candidate: 50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+    "ND1 write including trailing 512 bytes in FIRM checked against stock 3.2-cn.",
+    "V57 f3 TNCS -> ISP (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "V57 f3 TNCS -> ISP (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> V57 f3 TNCS (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> V57 f3 TNCS (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "battery 49: rejected (-2), no writes.",
+    "truncated: rejected (-1), no writes.",
+    "extra bytes: rejected (-1), no writes.",
+    "BLOCKER: simulated power cut after write 2/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 30/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 58/59: invalid MAIN, IPL Decode Error.",
+    "OFFLINE ONLY. Full update is not atomic. Rollback tests require a working MAIN."
+  ]
+}

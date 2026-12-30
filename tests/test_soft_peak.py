@@ -26,7 +26,6 @@ sys.path[:0] = [str(ROOT/'tools'), str(ROOT/'sim')]
 import f2image
 import yuv
 
-FW = f2image.image()
 BASE, SITE, RET, SP = 0x15DA000, 0x5A4BC, 0x1610000+0x180000, 0x17E0000
 PHOTO, PAGE, MASK = 0xC09B8088, 0xC09BC0DC, 0xC1417DC8
 MENU, DEST, FRAME = 0x432E1000, 0x43345800, 0x435A1000
@@ -34,6 +33,17 @@ VIEW, REPEAT, N = 0x30190000, 0x12AAB8, 720*480
 INK = (0xED, 0xDC, 0xEA, 0xF3, 0xDB)
 MODULE = (BUILD/'M1PLUS.BIN').read_bytes()
 SYMS = json.loads((BUILD/'symbols.json').read_bytes())
+TNCS = 'tncs_match' in SYMS
+if TNCS:
+    import m1codec as mc
+    from tncs_adapter import IMAGE, tn
+    from test_isp_f3 import decode
+    raw = Path(os.environ['M1_ISP_IMAGE']).read_bytes()
+    tn.require(tn.sha(raw) == IMAGE, 'Expected matching TNCS MAIN')
+    segs = decode(mc, raw)
+    FW = f2image.Image({k: segs[mc.STREAMS[k]['va']] for k in ('text', 'rodata', 'data')})
+else:
+    FW = f2image.image()
 
 
 def palette():
@@ -126,7 +136,7 @@ class SoftPeak(unittest.TestCase):
         self.ram = ctypes.create_string_buffer(0x1800000)
         for a in (0, 0x40000000, 0xC0000000):
             u.mem_map_ptr(a, len(self.ram), uc.UC_PROT_ALL, ctypes.addressof(self.ram))
-        for name, addr, data in FW.segs:
+        for name, addr, data in getattr(self, 'firmware_segments', FW.segs):
             u.mem_write(addr, bytes(data))
         u.mem_write(BASE, MODULE)
         u.mem_map(0x43210000, 0x200000)
@@ -171,9 +181,11 @@ class SoftPeak(unittest.TestCase):
         self.put(0x416D5B40, 0x32)
         self.put(0x416D6B24, 5)
 
-    def tap(self, x, y, end=None):
+    def tap(self, x, y, end=None, gesture=None):
         buf = 0x1740000
-        for event, (tx,ty) in ((0x400D0,(x,y)),(0x400D1,end or (x,y))):
+        events=[(0x400D0,(x,y)),(0x400D1,end or (x,y))]
+        if gesture:events.insert(1,(gesture,(x,y)))
+        for event, (tx,ty) in events:
             self.put(buf+8,event)
             self.put(buf+12,buf+16)
             self.put(buf+20,buf+32)
@@ -230,20 +242,77 @@ class SoftPeak(unittest.TestCase):
         self.assertEqual((self.val('sp_color'),self.val('sp_level')),(1,3))
         self.assertEqual(self.val('dev_usb_mode'),0)
 
+    @unittest.skipUnless('preview_ready' in SYMS,'exposure preview')
+    def test_preview_switch(self):
+        installed=int(TNCS or 'stock_isp_match' in SYMS)
+        self.assertEqual((self.val('preview_ready'),self.val('preview_on')),(installed,installed))
+        self.put(SYMS['preview_ready'],0);self.put(SYMS['preview_on'],0)
+        self.put(PAGE,0x1741000);self.put(0x1741000,0xB00)
+        self.call(SYMS['ext_osd_draw_cb'],15)
+        self.tap(620,30)
+        self.assertEqual(self.val('g_panel_open'),3)
+        self.tap(410,90)  # unavailable hook must not be enabled by a tap
+        self.assertEqual(self.val('preview_on'),0)
+        self.tap(220,30)
+        # Both targets run the same menu once the installer succeeds.
+        self.put(SYMS['preview_ready'],1);self.put(SYMS['preview_on'],1)
+        self.put(SYMS['preview_delta'],1024)
+        self.tap(420,369,(410,94),0x400D6)
+        self.assertEqual(self.val('g_panel_open'),3)
+        self.assertEqual(self.status('/lut')['aeOn'],1)
+        self.assertEqual(self.u.mem_read(MENU+94*720+677,1)[0],0xdb)
+        self.save_menu('preview-on.png')
+        self.tap(260,96)
+        info=self.status('/lut')
+        self.assertEqual((info['aeOn'],info['aeQ10']),(0,0))
+        self.assertEqual(self.u.mem_read(MENU+94*720+635,1)[0],0xdb)
+        self.save_menu('preview-off.png')
+        self.tap(380,90,(0,0),0x400D6)  # already on the last page
+        self.assertEqual((self.val('g_panel_open'),self.val('preview_on')),(3,0))
+        # Retain the matching header but simulate a native row repaint.
+        for pc in (SYMS['mta_tick'],SYMS['ensure_dynamic_hooks']):
+            self.u.hook_add(uc.UC_HOOK_CODE,self.service,begin=pc,end=pc)
+        self.u.mem_write(MENU+60*720,b'\x16'*(70*720))
+        self.ms+=250
+        self.call(SYMS['ext_tick'])
+        self.assertEqual(self.requests,[(SYMS['ext_osd_draw_cb'],15)])
+        self.call(*self.requests.pop())
+        self.assertEqual(self.u.mem_read(MENU+94*720+635,1)[0],0xdb)
+        self.ms+=250
+        self.call(SYMS['ext_tick'])
+        self.assertFalse(self.requests)
+        self.tap(620,94,(500,95))  # horizontal drag, not a tap
+        self.tap(380,90,(0,0),0x400D7)
+        self.assertEqual((self.val('g_panel_open'),self.val('preview_on')),(0,0))
+        self.tap(381,444,(375,96))  # coordinates-only swipe
+        self.assertEqual((self.val('g_panel_open'),self.val('preview_on')),(3,0))
+        self.tap(214,445)
+        self.assertEqual(self.val('g_panel_open'),0)
+        self.tap(605,30)
+        self.tap(640,90,(0,0))
+        self.assertEqual(self.val('preview_on'),1)
+        self.assertEqual((self.val('sp_on'),self.val('dev_usb_mode')),(0,0))
+        self.tap(342,100,(342,300))
+        self.assertEqual((self.val('g_panel_open'),self.val('preview_on')),(0,1))
+
     def status(self, uri='/sp'):
         self.response = b''
         self.u.mem_write(0x1742000, uri.encode()+b'\0\0')
         self.assertEqual(self.call(SYMS['dev_http_request'], 73, 0x1742000), 1)
         return json.loads(self.response)
 
-    @unittest.skipUnless('isp1_pair' in SYMS,'ISP v1 diagnostic only')
+    @unittest.skipUnless('isp1_pair' in SYMS,'requires colour diagnostics')
     def test_meter_and_lines(self):
-        self.assertFalse(self.status('/lut')['isp'])
-        for addr,word in ((0x3e68a4,0xea14f606),(0x3e6da0,0xea14f4d5),(0x3d751c,0x1b1532b7),
-                          (0x92477c,2337|(2072<<16)),(0x924898,22|(3788<<16))):
-            self.put(addr,word)
         self.u.mem_map(0x30210000,0x3000)
-        self.put(0x30210730,451<<16);self.put(0x30210734,513<<16)
+        if TNCS:
+            self.assertEqual(self.call(SYMS['tncs_match']),1)
+            self.assertEqual(self.status('/lut')['pipeline'],'TNCS-57')
+        else:
+            self.assertFalse(self.status('/lut')['isp'])
+            for addr,word in ((0x3e68a4,0xea14f606),(0x3e6da0,0xea14f4d5),(0x3d751c,0x1b1532b7),
+                              (0x92477c,2337|(2072<<16)),(0x924898,22|(3788<<16))):
+                self.put(addr,word)
+        self.put(0x30210730,(512<<16 | 451) if TNCS else 451<<16);self.put(0x30210734,513<<16)
         self.put(0xc1573f88,0xc0927000>>2);self.put(0x30211170,712)
         self.put(0xc14697d8,100);self.put(0xc1406890,600)
         src=np.full((480,360),0x3c505a78,dtype='<u4')
@@ -258,18 +327,66 @@ class SoftPeak(unittest.TestCase):
         self.assertEqual(struct.unpack('<8I',self.u.mem_read(pair,32)),(1,100,600,100,451,513,1,712))
         self.assertNotIn('shot',self.status('/lut'))
         self.u.mem_write(pair+32,struct.pack('<8I',1,0,200,425,499,1,128,40))
+        shutter=0xc15147c8
+        def tick(state):
+            self.put(shutter,state)
+            self.call(SYMS['lut_tick'])
+        expected=55 if 'lensless_focus' in SYMS else 54 if 'isp13_match' in SYMS else 53 if 'isp_sync' in SYMS else 45
+        self.assertEqual(clean['hud'],57 if TNCS else expected)
+        if TNCS or 'isp13_match' in SYMS:
+            self.assertEqual(clean['isp'],1)
+            self.assertIn('mMeter',clean)
+        self.assertEqual((clean['aeFrames'],clean['aeQ10']),(0,0))
+        self.put(SYMS['preview_frames'],123)
+        for delta in (-3072,0,1024):
+            self.put(SYMS['preview_delta'],delta & 0xffffffff)
+            info=self.status('/lut')
+            self.assertEqual((info['aeFrames'],info['aeQ10']),(123,delta))
+        self.assertNotIn('af',clean)
+        self.assertNotIn('lastBands',clean)
+        tick(1)
+        self.assertEqual(self.status('/lut')['af'],[0])
+        counts=[0]
         for spacing in (8,9):
             frame=src.copy();frame[::spacing]=0x80ff80ff
             self.u.mem_write(FRAME,frame.tobytes())
+            tick(1)
             d=self.status('/lut')
             self.assertEqual(d['pre'],[1,100,600,100,451,513,1,712])
             self.assertEqual(d['shot'],[1,0,200,425,499,1,128,40])
             self.assertGreaterEqual(d['lines'],21)
             self.assertEqual(d['bands'],d['lines']-1)
+            counts.append(d['bands'])
+            self.assertEqual(d['af'],counts)
+            self.assertEqual(d['lastBands'],[self.ms,d['bands'],1])
             self.assertEqual(self.u.mem_read(FRAME,N*2),frame.tobytes())
+        for _ in range(15):tick(1)
+        tick(4)
+        self.assertEqual(self.status('/lut')['af'],counts+[counts[-1]]*7)
+        self.put(SYMS['isp1_updates'],1)
+        tick(4)
+        last=[self.ms,counts[-1],0]
+        self.assertEqual(self.status('/lut')['lastBands'],last)
+        self.u.mem_write(FRAME,src.tobytes())
+        self.put(SYMS['isp1_serial'],1)
+        tick(1)
+        self.assertEqual(self.status('/lut')['af'],[0])
+        self.assertEqual(self.status('/lut')['lastBands'],last)
+        self.put(SYMS['isp1_serial'],0)
         self.u.mem_protect(FRAME,0xa9000,uc.UC_PROT_NONE)
+        self.put(SYMS['isp1_updates'],2)
+        self.ms+=1600
+        for state in (2,3):
+            tick(state)
+            info=self.status('/lut')
+            self.assertNotIn('liveY',info)
+            self.assertEqual(info['lastBands'],last)
+        tick(4)
         for a,v in ((PAGE,0),(0xc1513908,1),(0xc1514764,1),(SYMS['isp1_queued'],1)):
             old=self.word(a);self.put(a,v)
+            tick(1)
+            self.assertEqual(self.status('/lut')['af'],[255])
+            tick(4)
             self.assertNotIn('liveY',self.status('/lut'))
             self.put(a,old)
         for self.source,self.width in ((FRAME,352),(FRAME+4,720)):
@@ -299,7 +416,17 @@ class SoftPeak(unittest.TestCase):
         self.assertEqual((self.status()['state'],self.status()['wait']),(2,0))
         self.props[11]=0;self.screen()
         self.assertEqual(self.status()['state'],1)
-        self.assertEqual(self.status('/status')['ota_chunk'],1024)
+        self.put(0xC146184C,4)
+        self.put(0xC159C90C,123456)
+        self.put(0xC159C8E0,0xabcde012)
+        self.put(0xC159C944,512)
+        self.put(SYMS['ota_len'],833764)
+        self.put(SYMS['ota_st'],2)
+        status=self.status('/status')
+        self.assertEqual((status['ota_chunk'],status['ota'],status['ota_st']),(1024,833764,2))
+        self.assertEqual((status['usb_cur'],status['uvc_rtp'],status['uvc_st'],status['uvc_mps']),
+                         (4,123456,0x12,512))
+        self.assertLess(len(self.response),512)
 
     def test_other_aspects_and_grain(self):
         self.put(SYMS['sp_on'],1)
@@ -524,7 +651,7 @@ class SoftPeak(unittest.TestCase):
         self.assertEqual(self.word(DEST+i),0xdbdbdbdb)
         self.assertEqual(self.word(DEST+60*720+84),0x14f9eded)
         self.assertEqual(int((clear==INK[0]).sum()),2)
-        self.assertEqual(self.u.mem_read(0x4164c640,2880),bytes(2880))
+        self.assertEqual(self.u.mem_read(0x4164c660,2880),bytes(2880))
         self.assertEqual(self.u.mem_read(0x4164D190,0x2d70),before)
 
 

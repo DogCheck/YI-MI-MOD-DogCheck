@@ -257,7 +257,7 @@ def test_lut_isp():
     sym = read_json(OUT / 'build/symbols.json')
     fit = read_json(OUT / 'fit/徕卡M9.json')['B']
     fw = firmware()
-    old = Camera(fw, OUT / 'sp2_backup/M1PLUS.BIN')
+    old = Camera(fw, Path(os.getenv('M1_SP2_BACKUP', OUT / 'sp2_backup/M1PLUS.BIN')))
     new = Camera(fw, OUT / 'build/M1PLUS.BIN')
     check_selector(old, new, sym)
     check_profile(new, fit)

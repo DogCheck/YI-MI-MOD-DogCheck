@@ -1,6 +1,6 @@
 """Offline ISP v1 regression: packaged firmware, real v149 settings and SD records.
 
-Run in the upstream tree with --image <full firmware.bin> --out <V40 directory>
+Run in the upstream tree with --image <full firmware.bin> --out <matched module directory>
 --v37 <V37 directory> --bank <single non-neutral Windows converter M1LUT.BIN>.
 The simulators model instructions and peripheral requests, not displayed pixels.
 """
@@ -25,6 +25,7 @@ import m1codec
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'sim'))
 PHOTO, PAGE, MONITOR = 0xc09b8088, 0xc09bc0dc, 0xc1469728
+SHUTTER, NR_SITE = 0xc15147c8, 0x3d6cbc
 ENDED_ROLL = 0x52241200  # v149 keeps the size and photo count after roll_end()
 
 
@@ -39,8 +40,13 @@ def load(cam, sym, data):
             cam.put(cam.reg(0)+12, n)
             pos += n
         elif pc == sym['dcache_drop']:
-            assert (cam.reg(0), cam.reg(1)) == (0x16a8400, 0x16a8400+len(data)-1)
-            m.mem_write(0x16a8400, bytes(m.mem_read(0x416a8400, len(data))))
+            start, end = cam.reg(0), cam.reg(1)
+            allowed = {0x16a8400: len(data)}
+            if 'isp1_bound' not in sym:
+                # V37 and V46 also publish the two compact HSL records.
+                allowed.update({0x15faa18: 112, 0x15faab0: 112})
+            assert start in allowed and end-start+1 == allowed[start]
+            m.mem_write(start, bytes(m.mem_read(0x40000000+start, end-start+1)))
         m.reg_write(UC_ARM_REG_R0, len(data) if pc == sym['file_size'] else 0)
         m.reg_write(UC_ARM_REG_PC, m.reg_read(UC_ARM_REG_LR))
 
@@ -57,7 +63,8 @@ def select(cam, sym, value, edits=None):
     if edits is not None:
         slot = cam.call(sym['grade_slot'], r0=key)-1
         cam.m.mem_write(sym['grades']+slot*23, struct.pack('23b', *edits))
-        cam.m.mem_write(sym['edited']+slot, bytes([any(edits)]))
+        if 'edited' in sym:
+            cam.m.mem_write(sym['edited']+slot, bytes([any(edits)]))
         cam.put(sym['grade_rev'], cam.u32(sym['grade_rev'])+1)
     cam.call(0x41464, r0=0x69, r1=1)
     mode = cam.u32(hw.CURRENT)
@@ -167,7 +174,11 @@ def ordered_switches(segs,module,sym,bank,clean):
         assert cam.u32(sym['isp1_updates'])==cam.u32(sym['isp1_completed'])==token
         assert all(not 0x30240000<=a<0x30270000 for a,_,_ in cam.io)
         check_registers(cam.u32,0,clean[v])
-        assert cam.u32(0x30210eac)==(cam.u32(0x30210cb0)&0x7ff)==expected[v][0x30210eac]
+        if 'tncs_match' in sym:
+            assert not cam.gammas and not {'mat','nr','gamma'}.intersection(cam.trace)
+            assert not any(0x30210c90<=a<0x30210cc0 or a==0x30210eac for a,_,_ in cam.io)
+        else:
+            assert cam.u32(0x30210eac)==(cam.u32(0x30210cb0)&0x7ff)==expected[v][0x30210eac]
         assert not any(cam.m.mem_read(0x3021216c,72))
         assert all(cam.u32(a)==expected[v][a] for a in curve)
         if prev is None:return
@@ -185,7 +196,61 @@ def ordered_switches(segs,module,sym,bank,clean):
         for w in clean:
             if v!=w:
                 step(v);step(w,v)
-    print('[PASS] 110 ordered switches: every shadow hue/tone store, disabled scratch, B[1] mirror and bank isolation')
+    print('[PASS] 110 ordered switches: every hue/tone store, disabled scratch, matrix policy and bank isolation')
+
+
+def interrupted_switches(segs,module,sym,bank,clean):
+    # A key event may arrive *inside* a native writer, not just before the
+    # file worker wakes. Finish that writer, but do not start the next one.
+    phases=(0x3d8a08,0x3d8110) if 'tncs_match' in sym else (0x3d8a08,0x3d748c,0x3d7714,0x3d8110)
+    cam=isp.instrument(hw,segs,module)
+    load(cam,sym,bank)
+    for a,v in ((PAGE,PHOTO),(0xc14c76d2,1),(0xc14696e0,2),(0xc14697d8,200)):
+        cam.put(a,v)
+    calls=[]
+    def interrupt(m,pc,size,user):
+        calls.append(pc)
+        if pc==where:
+            cam.put(event,value)
+    for pc in phases:
+        cam.m.hook_add(UC_HOOK_CODE,interrupt,begin=pc,end=pc)
+    def apply():
+        calls.clear()
+        cam.put(sym['isp1_queued'],1)
+        cam.trace,cam.pages,cam.io,cam.gammas={},{},[],[]
+        cam.call(sym['isp1_refresh'],r0=sym['isp1_serial'])
+        cam.pages=None
+        assert not cam.u32(sym['isp1_queued'])
+        assert not any(0x30240000<=a<0x30270000 for a,_,_ in cam.io)
+    serial=sym['isp1_serial']
+    n=0
+    for event in (SHUTTER,0xc1513908,serial):
+        for index,where in enumerate(phases):
+            n+=1
+            v=14 if n%2 else 6
+            token=n*2
+            value=token+1 if event==serial else 1
+            select(cam,sym,v)
+            cam.put(serial,token)
+            apply()
+            assert calls==list(phases[:index+1]),(hex(where),hex(event),calls)
+            assert cam.u32(sym['isp1_updates'])==n-1 and cam.u32(sym['isp1_completed'])<token
+            if not index:assert not cam.io
+            where=None
+            if event==serial:
+                # Replace an in-flight request with a different enum-40 layer.
+                v=15 if v==14 else 0
+                select(cam,sym,v)
+            else:
+                cam.put(event,4 if event==SHUTTER else 0)
+            apply()
+            assert cam.u32(sym['isp1_updates'])==n and cam.u32(sym['isp1_completed'])==cam.u32(serial)
+            check_registers(cam.u32,0,clean[v])
+            if 'tncs_match' in sym:
+                assert not cam.gammas and not cam.u32(0xc1573f88)
+            else:
+                assert cam.u32(0xc1573f88)==clean[v]['gamma']>>2
+    print(f'[PASS] {n} in-flight interruptions: shutter, busy card and superseded profile')
 
 
 def light_paths(segs,module,sym,bank):
@@ -207,10 +272,74 @@ def light_paths(segs,module,sym,bank):
     print('[PASS] 44 live/still pairs incl. extended ISO: identical gamma, luma weights, matrices and tone; C_SAT_C differs')
 
 
+def nr_branch(sym):
+    offset=sym['isp1_live_nr']-NR_SITE-8
+    assert not offset%4 and 0<offset<0x2000000
+    return 0x1b000000 | (offset>>2)
+
+
+def live_restore(segs,module,sym,bank):
+    # Legacy adapters change the low gain path in ext_begin. V54 must
+    # instead agree with bare v1.3 at every gain, including 100 and 200.
+    main_isp='isp13_match' in sym
+    cam=isp.instrument(hw,segs,module)
+    ref=isp.instrument(hw,segs,None if main_isp else module)
+    assert cam.u32(NR_SITE)==0x1b1534dc
+    load(cam,sym,bank)
+    select(cam,sym,0)
+    if not main_isp:
+        factory=isp.instrument(hw,hw.firmware())
+        cam.put(NR_SITE,nr_branch(sym))
+        load(ref,sym,bank)
+        select(ref,sym,0)
+    for kind in (0,1,3):
+        for ch in (0,1):
+            for gain in (100,200,201,3200):
+                state={0x10:2,0x70:gain,0x148:ch,0x13c:1}
+                got,want=(isp.capture(m,kind,0,state) for m in (cam,ref))
+                if not main_isp and kind==ch==0 and gain<=200:
+                    assert want['nr'][0]==0
+                    want['nr']=isp.capture(factory,kind,0,state)['nr']
+                    assert want['nr'][0]==1 and len(got['writes'])==len(want['writes'])
+                    for a,b in zip(got['writes'],want['writes']):
+                        assert a==b or (a[:2]==b[:2]==(0x30210020,4) and a[2]^b[2]==0x40), (a,b)
+                    assert got['writes']!=want['writes']
+                    del got['writes'],want['writes']
+                assert got==want,(kind,ch,gain,[k for k in got if got[k]!=want[k]])
+    for v in (0,14,15):
+        mode=select(cam,sym,v)
+        # Camera.setup normally clears the stack, masking a stale curve on
+        # a native full monitor restart. Reuse a dirty one deliberately.
+        for fill in (0x55,0xaa,0xff):
+            cam.m.mem_write(hw.STACK-0x10000,bytes([fill])*0x10000)
+            cam.m.mem_write(hw.CTX,bytes(0x200))
+            for off,value in ((0x10,2),(0x44,mode),(0x70,100),(0x13c,1)):
+                cam.put(hw.CTX+off,value)
+            cam.trace,cam.pages,cam.io,cam.gammas={},{},[],[]
+            cam.call(0x3d7fa0,r0=0,r1=hw.CTX)
+            cam.pages=None
+            assert cam.call(sym['isp1_ceq'])&1
+            assert not any(cam.m.mem_read(0x3021216c,72)),(v,fill)
+    note='identical to standalone v1.3' if main_isp else 'only low-gain live bank 0 uses stock NR'
+    print(f'[PASS] 24 NR paths: {note}; 9 dirty-stack monitor restarts clean')
+
+
 def arm(image, old, module, sym, bank):
     segs = isp.decode(m1codec, image.read_bytes())
     new, ref = (isp.instrument(hw, segs, m) for m in (module, old))
     assert new.call(sym['isp1_bound']) == 1
+    if 'isp13_match' in sym:
+        assert not {'stock_isp_match','stock_isp_resume','isp_sync','isp1_live_nr','lut_live','lut_aux'}.intersection(sym)
+        sites = [*isp.build.HOOKS, *isp.gain.HOOKS, *isp.gain.CEQ_HOOKS,
+                 *isp.gain.RELEASE_HOOKS, 0x92477c, 0x924898]
+        assert len(set(sites)) == 20 and new.call(sym['isp13_match']) == 1
+        for addr in sites:
+            original = new.u32(addr)
+            new.put(addr, original ^ 1)
+            assert new.call(sym['isp13_match']) == 0, hex(addr)
+            new.put(addr, original)
+        assert new.call(sym['isp13_match']) == 1
+        print('[PASS] MAIN guard: 18 ISP branches and both CEQ endpoints checked individually, no restore or sync')
     # A warm module entry must not expose an old snapshot to the installer.
     new.m.mem_write(0x4164f800, b'\xaa'*0x700)
     adrp = bytes(new.m.mem_read(0x4164ff00, 32))
@@ -238,7 +367,7 @@ def arm(image, old, module, sym, bank):
     assert changed and wrong['ceq'][158] == 1
     for k in ('mat','gamma','ceq','nr'):
         assert exact[k] == baseline[k], k
-    print(f'[PASS] Identity vs new Standard: V37 differs in {changed} CEQ words + tone enable; V40 zero differences')
+    print(f'[PASS] Identity vs new Standard: V37 differs in {changed} CEQ words + tone enable; adapter zero differences')
     clean = {}
     for v in (0,*range(6,16)):
         mode = select(new, sym, v)
@@ -297,8 +426,10 @@ def arm(image, old, module, sym, bank):
         assert isp.capture(new,0,mode,st)==isp.capture(ref,0,mode,st), mode
     print('[PASS] 84 extreme edits, all 21 strengths, 7 sectors, non-target and scene fallbacks')
     full_bank(segs,module,sym,identity)
+    live_restore(segs,module,sym,bank)
     light_paths(segs,module,sym,bank)
     ordered_switches(segs,module,sym,bank,clean)
+    interrupted_switches(segs,module,sym,bank,clean)
     return clean
 
 
@@ -327,6 +458,27 @@ def drill(image, module, bank, clean=None):
     virtual_module(c,bank,'M1LUT.BIN')
     c.boot();c.settings();c.card_in();c.liveview();c.run(900)
     assert c.r32(0xc14c21e0)==1 and not c.errors
+    tncs='tncs_match' in sym
+    if tncs:
+        import tncs_adapter as adapter
+        assert c.sha==adapter.IMAGE and c.r32(NR_SITE)==0x1b1535c9
+        # Camera.liveview() supplies IRQs but omits the display task's full
+        # monitor setup. V56 deliberately never loads gamma on a dial edit.
+        ctx=c.block(*([0]*96))
+        c.call_gui(0x3d8a08,ctx)
+        assert c.r32(ctx+0x148)==0
+        c.call_gui(0x3d7fa0,0,ctx)
+        assert c.r32(0xc1573f88)==0xc0926000>>2 and not c.errors
+    else:
+        assert c.r32(NR_SITE)==(nr_branch(sym) if clean is not None and 'isp1_live_nr' in sym else 0x1b1534dc)
+    if tncs or 'isp13_match' in sym:
+        guard=sym['tncs_match' if tncs else 'isp13_match']
+        assert c.call_gui(guard)==1
+        assert c.r32(0x262f8)==(0xeb000000|((sym['ext_tick_v']-0x26300)>>2))
+    if clean is not None:
+        assert c.r32(sym['preview_ready'])==c.r32(sym['preview_on'])==1
+        if 'isp_sync' in sym:
+            assert c.r32(sym['isp_sync']+24)==1 and not c.r32(sym['isp_sync'])
     # No real settings flash or UI acknowledgement in camera.Camera. Leave
     # the actual queue, selector, ISP, card and sensor frame interrupts running.
     c.skip(0xf479c,'settings flash',ret=1)
@@ -382,8 +534,11 @@ def drill(image, module, bank, clean=None):
         assert isp.columns(dict(ceq=ceq[-1]))==isp.columns(ref),i
         check_registers(c.r32,0,ref)
         assert ceq[-1][158:]==ref['ceq'][158:],i
-        assert dma[-1]==ref['gamma'] and matrices[-1][9:]==ref['mat'][9:],i
-        assert c.r32(0x30210eac)==matrices[-1][10]&0x7ff,i
+        if tncs:
+            assert not dma and not matrices, (i,dma,matrices)
+        else:
+            assert dma[-1]==ref['gamma'] and matrices[-1][9:]==ref['mat'][9:],i
+            assert c.r32(0x30210eac)==matrices[-1][10]&0x7ff,i
     assert not calls[0x3d7fa0] and not calls[0x41cd0c]
     assert not c.errors
     print('[PASS] Real settings queue + SD loader: 12 selections including SD to Standard, correct CEQ, B and gamma')
@@ -450,6 +605,7 @@ def drill(image, module, bank, clean=None):
             shots.append((m.r32(ctx+0x44),isp.columns(dict(ceq=struct.unpack('<192I',m.read_bytes(m.r[7],768))))))
 
     c.code_hooks[0x3e68a8]=sample
+    c.w32(SHUTTER,1)
     c.gui(0x7d09c,c.block(0,0,0))
     c.run(700)
     # The simulator omits the real button dispatcher. Send its full-press
@@ -457,19 +613,28 @@ def drill(image, module, bank, clean=None):
     assert not c.call_gui(sym['lut_input'],c.block(0,0,0x10032,0),0,0)
     seq=c.r32(sym['isp1_pair'])
     assert seq and not c.r32(sym['isp1_pair']+32)
+    c.w32(SHUTTER,2)
     c.gui(0x7d14c,c.block(0,0,0,0))
     c.after(150,lambda m:m.gui(0x7d198,m.block(0,0,0,0)))
+    c.after(180,lambda m:m.w32(SHUTTER,4))
     c.run(4800)
     assert not c.errors and not c.r32(0xc1513908) and not c.r32(0xc14098a0), c.errors
+    if 'isp_sync' in sym:
+        cfg=sym['isp_sync']
+        assert not c.r32(cfg)
+        print('[SYNC] After simulated shutter: configs, changed, deferred:',*[c.r32(cfg+i) for i in (16,12,20)])
     assert shots and all(mode==40 and values==before for mode,values in shots), [m for m,_ in shots]
     pair=struct.unpack('<16I',c.read_bytes(sym['isp1_pair'],64))
-    assert pair[0]==pair[8]==seq and pair[6]==pair[13]==0 and pair[14:]==(128,40), pair
-    assert pair[11:13]==(512,256), pair
+    assert pair[0]==pair[8]==seq and pair[6]==pair[13]==0 and pair[14:]==(480 if tncs else 128,40), pair
+    assert pair[11:13]==((256,256) if tncs else (512,256)), pair
     assert c.call_gui(sym['isp1_ceq'])==3
     reader=cardread.ExFatReader(c.disk)
     after=reader.tree()
-    jpg=[reader.read(after[p]) for p in after.keys()-files.keys() if p.upper().endswith('.JPG')]
-    assert len(jpg)==1 and jpg[0].startswith(b'\xff\xd8') and jpg[0].endswith(b'\xff\xd9')
+    first,=[p for p in after.keys()-files.keys() if p.upper().endswith('.JPG')]
+    jpg=reader.read(after[first])
+    assert jpg.startswith(b'\xff\xd8') and jpg.endswith(b'\xff\xd9') and jpg[0x1390]==40
+    index=reader.read(after['/M1LUT.IDX'])
+    assert len(index)==8 and struct.unpack('<II',index)[1]==key
     assert reader.read(after['/M1LUT.BIN'])==bank and reader.read(after['/M1PLUS.BIN'])==module.read_bytes()
     assert not reader.problems
     hud()
@@ -519,6 +684,28 @@ def drill(image, module, bank, clean=None):
     assert isp.columns(dict(ceq=ceq[-1]))==isp.columns(clean[15])
     print('[PASS] Busy card for 1.6 s: no mid-write refresh, stale callback ignored, newest LUT applied once')
 
+    # A queued edit may wake after half-press. The v149 selector ignores
+    # taps during focus. Only the last pre-press request may run on release.
+    count=len(ceq)
+    start=calls.copy()
+    c.call_gui(0x15f8840,9)
+    c.w32(SHUTTER,1)
+    token=c.r32(sym['isp1_serial'])
+    c.w32(sym['isp1_queued'],1)
+    c.call_gui(sym['isp1_refresh'],c.block(token))
+    assert not c.r32(sym['isp1_queued']) and not drained()
+    c.call_gui(0x15f8840,10)
+    assert c.r32(sym['isp1_serial'])==token and c.r32(hw.MARK)==0x314c394d
+    assert c.call_gui(sym['isp1_exposure_key'],c.r32(hw.MARK))==key
+    for state in (1,2,3):
+        c.w32(SHUTTER,state)
+        c.run(350)
+        assert not drained() and calls==start and not c.errors,(state,calls-start,c.errors)
+    c.w32(SHUTTER,4)
+    c.run(300)
+    assert drained() and len(ceq)==count+1 and isp.columns(dict(ceq=ceq[-1]))==isp.columns(clean[14])
+    print('[PASS] No colour writes in shutter states 1..3; last pre-press selection applied once on release')
+
     jobs=[]
     c.code_hooks[sym['isp1_refresh']]=lambda m: jobs.append(m.r32(m.r[0]))
     c.w32(hw.MARK,0x6cfffffe)
@@ -537,6 +724,51 @@ def drill(image, module, bank, clean=None):
     assert drained() and len(ceq)==count+1 and isp.columns(dict(ceq=ceq[-1]))==isp.columns(clean[14])
     print('[PASS] Missing SD key falls back to Standard; invalid request bounded, next M9 selection works')
 
+    # Same JPEG mode, different SD key. No 0x10032 UI notification this time.
+    hud()
+    c.call_gui(0x15f8840,11)
+    c.run(250)
+    assert drained() and c.r32(hw.MARK)==key^1 and c.r32(hw.CURRENT)==40
+    c.w32(SHUTTER,1)
+    c.gui(0x7d09c,c.block(0,0,0))
+    c.run(700)
+    c.w32(SHUTTER,2)
+    c.gui(0x7d14c,c.block(0,0,0,0))
+    c.after(150,lambda m:m.gui(0x7d198,m.block(0,0,0,0)))
+    c.after(180,lambda m:m.w32(SHUTTER,4))
+    c.run(4800)
+    reader=cardread.ExFatReader(c.disk)
+    end=reader.tree()
+    second,=[p for p in end.keys()-after.keys() if p.upper().endswith('.JPG')]
+    assert reader.read(end[second])[0x1390]==40 and reader.read(end[first])==jpg
+    records=reader.read(end['/M1LUT.IDX'])
+    assert records[:8]==index and struct.unpack('<4I',records)[1::2]==(key,key^1),records.hex()
+    assert not reader.problems and not c.errors
+    # Supply the browser's directory and filename. Let v149 open the JPEG,
+    # identify mode 40 and seek the SD index with the RAM history cleared.
+    c.write_bytes(sym['pending'],bytes(64))
+    def browser(m):
+        m.write_bytes(m.r[0],path.rsplit('/',1)[1].encode()+b'\0')
+        m.r[0]=0
+        return True
+    assert 0x15fb60 not in c.hooks
+    c.hooks[0x15fb60]=browser
+    for path,slot in ((second,2),(first,1)):
+        directory,name=path.split('/')[-2:]
+        assert len(directory)==len(name.split('.')[0])==8
+        photo=5381
+        for byte in (directory+name[:8]).encode():
+            photo=(photo*33+byte)&0xffffffff
+        assert struct.unpack_from('<I',records,8*(slot-1))[0]==photo,(path,hex(photo),records.hex())
+        c.write_bytes(0xc14038d4,directory.encode())
+        c.w32(sym['pb_key'],0)
+        c.call_gui(0x15f0058,c.block(slot))
+        got=(c.r32(0x416d6bc8),c.r32(sym['pb_id']),c.r32(sym['pb_key']),c.call_gui(sym['pb_slot']))
+        assert got==(9,photo,key^(slot-1),slot) and not c.errors,(path,got,records.hex(),c.errors)
+    if tncs or 'isp13_match' in sym:
+        assert c.call_gui(guard)==1 and not c.errors
+    print('[PASS] Two SD LUTs with identical JPEG mode, with and without HUD press, resolve from disk in reverse order')
+
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -547,14 +779,27 @@ def main():
         raise RuntimeError('Assertions required')
     image=args.image
     old, module=[folder/'build/M1PLUS.BIN' for folder in (args.v37,args.out)]
-    assert hashlib.sha256(image.read_bytes()).hexdigest()==build.ISP_V1
+    sym=json.loads(module.with_name('symbols.json').read_text())
+    main_isp='isp13_match' in sym
+    assert hashlib.sha256(image.read_bytes()).hexdigest()==(build.ISP_V13 if main_isp else build.ISP_V1)
     assert hashlib.sha256(old.read_bytes()).hexdigest() in isp.build.V37
     build.b.verify_32f3_image(module.read_bytes())
-    sym=json.loads(module.with_name('symbols.json').read_text())
+    if main_isp:
+        for opts in (dict(stock_on_isp=image), dict(isp_image=image,sync=True)):
+            try:
+                build.LutPage({},**opts)
+            except ValueError as exc:
+                assert 'ISP v1.3 owns' in str(exc)
+            else:
+                raise AssertionError('Unexpected v1.3 RAM override build')
+        print('[PASS] Builder rejects restore and duplicate gain hooks on v1.3')
     bank=args.bank.read_bytes()
     clean=arm(image,old,module,sym,bank)
     drill(image,old,bank)
     drill(image,module,bank,clean)
+    if main_isp:
+        from test_isp_gain import shutter_cycles
+        shutter_cycles(image,build.ISP_V13,True,module)
 
 
 if __name__=='__main__':

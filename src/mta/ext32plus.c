@@ -22,16 +22,19 @@
 #endif
 #include "soft_peak.h"
 #ifdef LUT_PAGE
+#include "lut_profile.h"
+extern void preview_install(void);
 extern void lut_load_bank(void);
 extern void lut_tick(void);
 extern int lut_input(const u32 *,int,int);
+extern volatile u32 hud_down;
 #pragma clang attribute push(__attribute__((noinline)), apply_to=function)
 #endif
 #ifndef LUT_COLD
 #define LUT_COLD
 #endif
 
-extern void shutter_install(void);   /* shutter.c: experimental 1/8000 unlock */
+extern void shutter_install(void);   /* shutter.c: still exposure limits */
 extern u32 meter_fast_install(void); /* P live-view AE confirmation only */
 extern u32 es_refresh_install(void); /* early wake on a new live-view shutter */
 
@@ -171,7 +174,7 @@ static u32 g_last_sub;
 static u32 g_set_draw_countdown;
 static u32 g_need_full_restore;
 static u32 g_last_redraw_ms;
-static u32 g_panel_open; /* 0: author, 1: connections, 2: software peaking */
+static u32 g_panel_open; /* 0: author, 1: connections, 2: software peaking, 3: basic page 2 */
 #ifdef LUT_PAGE
 void open_peak_settings(void) {
     AUTHOR_PAGE_SWITCH(0xC09BBF58u,PAGE_SETTINGS);
@@ -240,6 +243,35 @@ __asm__(
     "  mov lr, pc\n"
     "  bx r3\n"
 #ifdef LUT_PAGE
+#ifdef LUT_ISP_ONLY
+    /* Fail before v149 can install any of its own branches. */
+#ifdef LUT_TNCS
+    "  ldr r3, =tncs_match\n"
+#elif defined(LUT_ISP_MAIN)
+    "  ldr r3, =isp13_match\n"
+#else
+    "  ldr r3, =isp_sync_match\n"
+#endif
+    "  mov lr, pc\n"
+    "  bx r3\n"
+    "  cmp r0, #0\n"
+    "  popeq {r4, pc}\n"
+#elif !defined(LUT_ISP_V1)
+    /* Both images have the same loader tag. Check before v149 can apply
+     * a saved film or install hooks into the wrong colour pipeline. */
+#ifdef LUT_STOCK_RESTORE
+    /* Enter via the low alias so calls to kernel/cache functions resolve
+     * to their firmware addresses. Pass the saved f3 loader return PC. */
+    "  ldr r0, [sp,#4]\n"
+    "  ldr r3, =stock_isp_match\n"
+    "  mov lr, pc\n"
+    "  bx r3\n"
+#else
+    "  bl stock_isp_match\n"
+#endif
+    "  cmp r0, #0\n"
+    "  popeq {r4, pc}\n"
+#endif
     /* The v149 installer can immediately resolve a saved look. No stale
      * bank count or table address may be visible during this callback. */
     "  bl lut_bss_begin\n"
@@ -288,6 +320,14 @@ static u32 decode_branch_target(u32 at, u32 insn) {
 
 static u32 encode_branch(u32 op, u32 at, u32 to) {
     return op | (((to - at - 8u) >> 2) & 0xFFFFFFu);
+}
+
+/* v149 prepare() passes word addresses. Keep its DMA interrupt stride. */
+void ext_snd_pcm_buf(u32 start_q, u32 end_q, u32 step_q) {
+    (void)start_q;
+    (void)end_q;
+    ((void (*)(u32, u32, u32))0x00400CE0u)(
+        0x1D4B0000u >> 2, (0x1D4B0000u + 192000u) >> 2, step_q);
 }
 
 static int in_0b00_new_ui(void) {
@@ -407,6 +447,18 @@ void hud_text(int x,int y,const char *s,int end,int scale) {
         x+=g->adv*scale+1+(big?g->adv/4:0);
     }
 }
+/* Unlike menu text, hud_text adds a pixel of spacing and draws a bold
+ * trailing column. Centre the ink, not the final glyph's advance. */
+void hud_center(int left,int y,const char *s,int end,int scale) {
+    int pen=0,w=0;
+    for(int i=0;i<12 && s[i];i++) {
+        const struct zh_glyph *g=find_glyph(s[i]);
+        if(!g) break;
+        w=pen+(g->w-1)*scale+2;
+        pen+=g->adv*scale+1;
+    }
+    hud_text(left+(end-left-w)/2,y,s,end,scale);
+}
 #endif
 static int ext_measure_utf8(const char *s) {
     int w = 0;
@@ -480,13 +532,17 @@ static void draw_row(int row, const char *left, const char *right, const u8 rram
 }
 
 static void draw_settings_entry(void) {
+#ifdef LUT_PAGE
+    ext_fill_rect(560, 2, ENTRY_RIGHT-560, HDR_H-4, C_HDR_BG);
+    ext_draw_utf8(598, 17, "1/2  >", k_ramp_amber, ENTRY_RIGHT);
+#endif
     ext_fill_rect(BTN_X, BTN_Y, BTN_W, 2 * BTN_H, C_BG_RIGHT);
     ext_fill_rect(BTN_X, BTN_Y, 2, 2 * BTN_H, C_LINE);
     draw_row(4, "扩展功能 (USB/HDMI/互传)", ">    ", k_ramp_amber);
     draw_row(5, "软件峰值", sp_on ? "开启  >    " : "关闭  >    ", k_ramp_amber);
 }
 
-static void peak_switch(int on) {
+static void settings_switch(int on) {
     for(int y=-18;y<=18;y++) {
         int r=18;
         while(r*r+y*y>324) r--;
@@ -502,7 +558,7 @@ static void draw_peak_pane(void) {
     static const char *const names[] = {"绿色", "黄色", "蓝色", "红色", "白色"};
     ext_draw_utf8(TEXT_X, 17, "<  软件峰值", k_ramp_white, 696);
     draw_row(0, "软件峰值", sp_ready ? 0 : "---", k_ramp_amber);
-    if(sp_ready) peak_switch(sp_on);
+    if(sp_ready) settings_switch(sp_on);
     draw_row(1, "颜色", names[sp_color], k_ramp_white);
     draw_row(3, "灵敏度", "1  -  5", k_ramp_grey);
     for (u32 i = 0; i < 5; ++i) {
@@ -549,6 +605,16 @@ static void draw_settings_pane(void) {
     ext_fill_rect(PANE_X, 0, OPEN_PANE_W, HDR_H, C_HDR_BG);
     ext_fill_rect(PANE_X, 0, 2, SCREEN_H, C_LINE);
     if (g_panel_open == 2u) { draw_peak_pane(); return; }
+#ifdef LUT_PAGE
+    if (g_panel_open == 3u) {
+        ext_draw_utf8(TEXT_X, 17, "<  基础设置", k_ramp_white, 560);
+        ext_draw_utf8(598, 17, "2/2", k_ramp_amber, ENTRY_RIGHT);
+        draw_row(0, "实时预览", preview_ready ? 0 : "---", k_ramp_amber);
+        if (preview_ready) settings_switch(preview_on);
+        draw_row(5, "< 返回", 0, k_ramp_white);
+        return;
+    }
+#endif
     ext_draw_utf8(TEXT_X, (HDR_H - ZH_LINE_H) / 2, "<  扩展功能", k_ramp_white, OPEN_RIGHT - 24);
 
     /* Row 0: USB MODE */
@@ -594,7 +660,7 @@ static void ext_osd_draw_cb(u32 arg) {
         g_need_full_restore = 0u;
         return;
     }
-    if (g_need_full_restore) {
+    if (g_need_full_restore && !g_panel_open) {
         g_need_full_restore = 0u;
         volatile u8 *fb = menu_fb();
         if (fb) {
@@ -610,6 +676,7 @@ static void ext_osd_draw_cb(u32 arg) {
         return;
     }
     if (g_panel_open) {
+        g_need_full_restore = 0u;
         draw_settings_pane();
         FW_OSD_FLUSH(0u, 4u);
     } else if (AUTHOR_MENU_SUB == SUB_BASIC_SETTINGS) {
@@ -645,6 +712,9 @@ static int ext_read_touch_xy(const u32 *msg, int *ox, int *oy) {
 }
 
 static int in_btn(int x, int y) {
+#ifdef LUT_PAGE
+    if (x >= 560 && x < SCREEN_W && (u32)y < HDR_H) return 1;
+#endif
     return (x >= BTN_X && x < BTN_X + BTN_W && y >= BTN_Y && y < SCREEN_H);
 }
 
@@ -654,13 +724,14 @@ static void close_pane_and_restore(void) {
     request_redraw();
 }
 
+static void open_settings_pane(u32 panel) {
+    g_panel_open = panel;
+    request_redraw();
+}
+
 static void handle_settings_click(int x, int y) {
     if (!g_panel_open) {
-        if (in_btn(x, y)) {
-            g_panel_open = y < BTN_Y + BTN_H ? 1u : 2u;
-            dev_log_line("UI", "OPEN_PANE", 1);
-            request_redraw();
-        }
+        if (in_btn(x, y)) open_settings_pane(y < HDR_H ? 3u : y < BTN_Y + BTN_H ? 1u : 2u);
         return;
     }
 
@@ -671,6 +742,17 @@ static void handle_settings_click(int x, int y) {
         return;
     }
     int row = (y - HDR_H) / ROW_H;
+#ifdef LUT_PAGE
+    if (g_panel_open == 3u) {
+        if (row == 5) close_pane_and_restore();
+        if (row == 0 && preview_ready) {
+            preview_on = !preview_on;
+            preview_delta = 0;
+            request_redraw();
+        }
+        return;
+    }
+#endif
     if (g_panel_open == 2u) {
         if (row == 0 && sp_ready) {
             sp_on = !sp_on;
@@ -1055,7 +1137,8 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
             extern void dev_shutter_event(void);
             if (id==0x10032u || id==0x10033u) dev_shutter_event();
             int x=-1,y=-1;
-            if (id-0x400D0u<=1u) ext_read_touch_xy(msg,&x,&y);
+            if (id-0x400D0u<=1u || (hud_down && (id==0x400D3 || id-0x400D6u<4u)))
+                ext_read_touch_xy(msg,&x,&y);
             if (lut_input(msg,x,y)) goto handled;
         }
 #endif
@@ -1094,8 +1177,8 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
     if (msg && in_0b00_new_ui()) {
         u32 id = msg[2];
         u32 sub = AUTHOR_MENU_SUB;
-        if (g_panel_open) {
-            if (id == 0x10054u || id == 0x10055u) {
+        if (g_panel_open || sub == SUB_BASIC_SETTINGS) {
+            if (g_panel_open && (id == 0x10054u || id == 0x10055u)) {
                 dev_log_begin("UI");
                 dev_log_str("CIRCLE_KEY id="); dev_log_hex(id);
                 dev_log_end(0);
@@ -1104,53 +1187,32 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
             }
             if (id == 0x400D0u) {
                 int x = 0, y = 0;
+                g_down_in_ext = 0;
+                g_down_x = 0;
                 if (ext_read_touch_xy(msg, &x, &y)) {
-                    if (x >= PANE_X) {
+                    g_down_x = x;
+                    g_down_y = y;
+                    if (g_panel_open ? x >= PANE_X : in_btn(x, y)) {
                         g_down_in_ext = 1u;
-                        g_down_x = x;
-                        g_down_y = y;
                         goto handled;
                     }
                     /* Tapping left sidebar switches category tab immediately */
                     g_panel_open = 0u;
-                    g_down_in_ext = 0u;
                 }
             } else if (id == 0x400D1u) {
+                int x = g_down_x, y = g_down_y;
+                g_down_x = 0;
                 if (g_down_in_ext) {
-                    int x = g_down_x, y = g_down_y;
                     int rx = 0, ry = 0;
+                    u32 down = g_down_in_ext;
                     g_down_in_ext = 0u;
+                    if (down == 2) goto handled; /* swipe already changed pages */
                     if (ext_read_touch_xy(msg, &rx, &ry) && (rx != 0 || ry != 0)) {
-                        if (g_panel_open == 2u && (ry-y > 35 || y-ry > 35)) goto handled;
-                        x = rx;
-                        y = ry;
-                    }
-                    handle_settings_click(x, y);
-                    goto handled;
-                }
-            } else if (id >= 0x400D2u && id <= 0x400DBu) {
-                int x = 0, y = 0;
-                if (g_down_in_ext || (ext_read_touch_xy(msg, &x, &y) && x >= PANE_X))
-                    goto handled;
-            }
-        } else if (sub == SUB_BASIC_SETTINGS) {
-            if (id == 0x400D0u) {
-                int x = 0, y = 0;
-                if (ext_read_touch_xy(msg, &x, &y) && in_btn(x, y)) {
-                    g_down_in_ext = 1u;
-                    g_down_x = x;
-                    g_down_y = y;
-                    goto handled;
-                }
-            } else if (id == 0x400D1u) {
-                if (g_down_in_ext) {
-                    int x = g_down_x, y = g_down_y;
-                    int rx = 0, ry = 0;
-                    g_down_in_ext = 0u;
-                    if (ext_read_touch_xy(msg, &rx, &ry) && (rx != 0 || ry != 0)) {
-                        if ((y < 410) != (ry < 410)) goto handled;
-                        x = rx;
-                        y = ry;
+#ifdef LUT_PAGE
+                        if (!g_panel_open && y-ry >= 60) { open_settings_pane(3); goto handled; }
+                        if (g_panel_open == 3 && ry-y >= 60) { close_pane_and_restore(); goto handled; }
+#endif
+                        if (ry-y > 35 || y-ry > 35 || rx-x > 55 || x-rx > 55) goto handled;
                     }
                     handle_settings_click(x, y);
                     goto handled;
@@ -1158,7 +1220,16 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
                 g_set_draw_countdown = 3u;
             } else if (id >= 0x400D2u && id <= 0x400DBu) {
                 int x = 0, y = 0;
-                if (g_down_in_ext || (ext_read_touch_xy(msg, &x, &y) && in_btn(x, y)))
+#ifdef LUT_PAGE
+                if (g_down_x >= PANE_X && g_down_in_ext != 2 &&
+                    ((!g_panel_open && id == 0x400D6u) || (g_panel_open == 3 && id-0x400D6u<4u))) {
+                    g_down_in_ext = 2;
+                    if (!g_panel_open) open_settings_pane(3);
+                    else if (id == 0x400D7u) close_pane_and_restore();
+                    goto handled;
+                }
+#endif
+                if (g_down_in_ext || (ext_read_touch_xy(msg, &x, &y) && (g_panel_open ? x >= PANE_X : in_btn(x, y))))
                     goto handled;
             }
         } else if (sub == SUB_CONN_SETTINGS) {
@@ -1270,8 +1341,10 @@ void ext_tick(void) {
         u32 tab = AUTHOR_MENU_TAB;
         u32 sub = AUTHOR_MENU_SUB;
         if (!g_in_settings || tab != g_last_tab || sub != g_last_sub) {
-            if (g_in_settings && sub != g_last_sub && g_panel_open)
+            if (g_in_settings && sub != g_last_sub && g_panel_open) {
                 g_panel_open = 0u;
+                g_down_x = g_down_in_ext = 0;
+            }
             g_in_settings = 1u;
             g_last_tab = tab;
             g_last_sub = sub;
@@ -1285,6 +1358,11 @@ void ext_tick(void) {
         int wst_now = m1_wifi_state();
         if (g_panel_open) {
             int wiped = (fb && fb[30 * SCREEN_W + PANE_X + 4] != C_HDR_BG);
+#ifdef LUT_PAGE
+            /* The native first page uses the same header colour. */
+            if (g_panel_open == 3 && fb && preview_ready)
+                wiped |= fb[94 * SCREEN_W + (preview_on ? 677 : 635)] != 0xdb;
+#endif
             if ((wiped && since >= 200u) ||
                 mta_st.state != g_drawn_mta_st ||
                 mta_st.dev_count != g_drawn_devs ||
@@ -1317,6 +1395,7 @@ void ext_tick(void) {
         g_set_draw_countdown = 0u;
         g_need_full_restore = 0u;
         g_panel_open = 0u;
+        g_down_x = 0;
         g_down_in_ext = 0u;
     }
 }
@@ -1455,14 +1534,23 @@ static void patch_br(u32 addr, u32 old_w, u32 op, u32 dst) {
 }
 
 #ifdef LUT_PAGE
-__attribute__((used,noinline)) void lut_bss_begin(void) {
-#ifdef LUT_ISP_V1
+#ifdef LUT_STOCK_RESTORE
+volatile u32 stock_state;
+#endif
+__attribute__((used,noinline)) void lut_bss_begin(u32 admission) {
+#ifdef LUT_GRADE
     /* The adapter lives outside EXT_BSS, directly before ADRP. */
     for (volatile u32 *p = (volatile u32 *)0x4164f800u; p < (volatile u32 *)0x4164ff00u; p++)
         *p = 0u;
 #endif
     for (volatile u32 *p = (volatile u32 *)EXT_BSS; p < (volatile u32 *)(EXT_BSS + EXT_BSS_SIZE); p++)
         *p = 0u;
+#ifdef LUT_STOCK_RESTORE
+    /* ext_entry passes the admission result in r0, before v149 resolves a look. */
+    stock_state=admission==2 ? STOCK_WAIT : STOCK_READY;
+#else
+    (void)admission;
+#endif
 }
 #endif
 void ext_begin(void) {
@@ -1470,7 +1558,6 @@ void ext_begin(void) {
     for (volatile u32 *p = (volatile u32 *)EXT_BSS; p < (volatile u32 *)(EXT_BSS + EXT_BSS_SIZE); p++)
         *p = 0u;
 #endif
-    shutter_install();
     sp_level = 2u;
 
     blog_str("[1] EXT_BEGIN tick="); blog_hex(MEM32(VIEW + 0x0262F8u));
@@ -1500,8 +1587,23 @@ void ext_begin(void) {
         {0x14E198u, 0xE3A00000u,        0xEA000085u},
     };
     dis_dsp();
+    shutter_install();
     u32 meter_ready = meter_fast_install();
     u32 es_ready = es_refresh_install();
+#ifdef LUT_ISP_V1
+    if(isp1_bound()) {
+#ifdef LUT_ISP_SYNC
+        isp_sync_install();
+#endif
+#ifndef LUT_ISP_MAIN
+        /* Legacy v1 only. Leave the v1.3 NR call intact at every gain. */
+        patch_br(0x3d6cbcu,0x1b1534dcu,0x1b000000u,(u32)isp1_live_nr);
+#endif
+        preview_install();
+    }
+#elif defined(LUT_PAGE)
+    preview_install();
+#endif
     patch_br(0x0B1958u, OLD_USB_SEL,     BL_OP,   (u32)usb_sel_v);
     patch_br(0x0B1C40u, OLD_USB_PLUG,    B_OP,    (u32)usb_plug_v);
     patch_br(0x0B1CC8u, OLD_USB_UNPLUG,  B_OP,    (u32)usb_unplug_v);

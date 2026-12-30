@@ -140,6 +140,7 @@ class TestScreenWait(unittest.TestCase):
         self.put(TV, 80000)
         for a, x in [(DIAL, 3), (DIAL, 4), (PAGE, 0), (REQ, 0x12A3EC), (REQ+4, 0),
                      (REQ+8, 0), (0xC1424B10, 1), (0xC15147B4, 1), (0xC15147B8, 1),
+                     (0xC15147C8, 1), (0xC15147C8, 2), (0xC15147C8, 3),
                      (0xC15147C0, 2), (0xC1513908, 1), (0xC1401123, 1), (0xC1514787, 1)]:
             old = self.word(a)
             self.put(a, x)
@@ -164,6 +165,9 @@ class TestScreenWait(unittest.TestCase):
                 self.put(self.sym['sp_wait_ms'],budget)
                 for bits in (2,4):self.assertEqual(self.cycle(bits=bits),want)
         self.put(self.sym['sp_wait_ms'],12)
+        self.put(0xC15147C8,1)
+        self.assertEqual(self.cycle(),[12])  # a valid MF scan retains its deadline
+        self.put(0xC15147C8,4)
         for result in (0,-17,-42):self.assertEqual(self.cycle(result=result),[12])
         self.assertEqual(self.cycle(field=(self.sym['sp_on'],0)),[12,153])
         self.put(self.sym['sp_on'],1)

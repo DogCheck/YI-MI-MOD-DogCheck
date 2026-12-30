@@ -1,0 +1,180 @@
+{
+  "model": "Emulated ARM register writes with synthetic AE changes, no sensor DMA or pixels",
+  "firmware": "f4a7708480a7a2b5f0385f78373a08b3478bf5c925d6a7fea0a014abe1126c80",
+  "module": "01fe4fd9985d647695faed1579c284234de3d3ace83c06ee16e72a940008e53b",
+  "transitions": {
+    "examples": {
+      "100->1600": {
+        "mixed": "0xff0030",
+        "fixed": "0x30"
+      },
+      "1600->100": {
+        "mixed": "0x20",
+        "fixed": "0xff0020"
+      }
+    },
+    "single_changes": 72,
+    "multiple_changes": 6,
+    "next_pass": 6,
+    "old_reads": 11,
+    "new_reads": 1
+  },
+  "scope": {
+    "targets": 22,
+    "bypass": 18
+  },
+  "partial": {
+    "examples": {
+      "direct:100->1600": {
+        "mixed": "0xff0030",
+        "fixed": "0x30"
+      },
+      "direct:1600->100": {
+        "mixed": "0x20",
+        "fixed": "0xff0020"
+      },
+      "release:100->1600": {
+        "mixed": "0xff0030",
+        "fixed": "0x30"
+      },
+      "release:1600->100": {
+        "mixed": "0x20",
+        "fixed": "0xff0020"
+      }
+    },
+    "single_changes": 72,
+    "warm_updates": 54,
+    "original_transients": 24,
+    "fixed_transients": 0,
+    "callback_reads": 1,
+    "writes": 4
+  },
+  "shutter": {
+    "V56": {
+      "sha256": "3b10b56ffe49250397379e3cb17f49f1cbdbbb21d37fa6e87ca5444148ef9add",
+      "shots": 2,
+      "checks": [
+        {
+          "stage": "half",
+          "gain": 100,
+          "producer": 1600,
+          "shadow": "0xff0030"
+        },
+        {
+          "stage": "half",
+          "gain": 1600,
+          "producer": 100,
+          "shadow": "0x20"
+        },
+        {
+          "stage": "release",
+          "gain": 1600,
+          "producer": 100,
+          "shadow": "0x20"
+        },
+        {
+          "stage": "half",
+          "gain": 100,
+          "producer": 1600,
+          "shadow": "0xff0030"
+        },
+        {
+          "stage": "release",
+          "gain": 100,
+          "producer": 1600,
+          "shadow": "0xff0030"
+        },
+        {
+          "stage": "half",
+          "gain": 1600,
+          "producer": 100,
+          "shadow": "0x20"
+        }
+      ]
+    },
+    "V57": {
+      "sha256": "f4a7708480a7a2b5f0385f78373a08b3478bf5c925d6a7fea0a014abe1126c80",
+      "shots": 2,
+      "checks": [
+        {
+          "stage": "half",
+          "gain": 100,
+          "producer": 1600,
+          "shadow": "0x30"
+        },
+        {
+          "stage": "half",
+          "gain": 1600,
+          "producer": 100,
+          "shadow": "0xff0020"
+        },
+        {
+          "stage": "release",
+          "gain": 1600,
+          "producer": 100,
+          "shadow": "0xff0020"
+        },
+        {
+          "stage": "half",
+          "gain": 100,
+          "producer": 1600,
+          "shadow": "0x30"
+        },
+        {
+          "stage": "release",
+          "gain": 100,
+          "producer": 1600,
+          "shadow": "0x30"
+        },
+        {
+          "stage": "half",
+          "gain": 1600,
+          "producer": 100,
+          "shadow": "0xff0020"
+        }
+      ]
+    },
+    "V57_module": {
+      "sha256": "f4a7708480a7a2b5f0385f78373a08b3478bf5c925d6a7fea0a014abe1126c80",
+      "shots": 2,
+      "checks": [
+        {
+          "stage": "half",
+          "gain": 100,
+          "producer": 1600,
+          "shadow": "0x30"
+        },
+        {
+          "stage": "half",
+          "gain": 1600,
+          "producer": 100,
+          "shadow": "0xff0020"
+        },
+        {
+          "stage": "release",
+          "gain": 1600,
+          "producer": 100,
+          "shadow": "0xff0020"
+        },
+        {
+          "stage": "half",
+          "gain": 100,
+          "producer": 1600,
+          "shadow": "0x30"
+        },
+        {
+          "stage": "release",
+          "gain": 100,
+          "producer": 1600,
+          "shadow": "0x30"
+        },
+        {
+          "stage": "half",
+          "gain": 1600,
+          "producer": 100,
+          "shadow": "0xff0020"
+        }
+      ]
+    }
+  }
+}

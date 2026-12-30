@@ -9,7 +9,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from test_isp_f3 import build, decode, inputs
+from test_isp_f3 import build, decode, gain, inputs
 
 
 def virtual_module(c, contents, name='M1PLUS.BIN'):
@@ -21,7 +21,7 @@ def virtual_module(c, contents, name='M1PLUS.BIN'):
         c.disk.put(fs.c2l(cluster), contents[i*n:(i+1)*n])
 
 
-def run(image, manifest, segs, card, module, expected, shots):
+def run(image, manifest, segs, card, module, expected, shots, change_gain=False):
     import camera
     import cardread
     c = camera.Camera(file=str(image), card=card, verbose=False)
@@ -34,14 +34,55 @@ def run(image, manifest, segs, card, module, expected, shots):
     before = reader(c.disk).tree()
     counts, tasks = Counter(), set()
     points = {manifest['symbols'][name]: name for _, _, name in build.HOOKS.values()}
+    sample = manifest['symbols'].get('live_sample')
+    gain_addr = 0xc146f4d8
+    pointers, active, frames = {}, {}, []
+    if sample:
+        # This drill replaces the live RAW and half-press tasks. Their hooks are
+        # exercised separately with the photo monitor running.
+        points.update({manifest['symbols'][name]: name for pc, (_, _, name) in gain.hooks_for(manifest).items()
+                       if pc not in gain.RAW_HOOKS and pc not in gain.HALF_HOOKS})
+        points[sample] = 'live_sample'
+        pointers = {gain.SYMS['return_'+k]: reg for k, reg in zip('abcdefgh', (3, 0, 10, 1, 0, 1, 0, 1))}
 
     def hit(m):
         pc = m.r[15]
         counts[pc] += 1
+        task = m.r32(camera.CUR)
         if pc in points:
-            tasks.add(m.r32(m.r32(camera.CUR) + 0x14))
+            tasks.add(m.r32(task + 0x14))
+        if not sample:
+            return
+        if change_gain and pc == sample:
+            # Replace the simulator's missing metering input with alternating
+            # gains. Change it again inside the same pass, not between shots.
+            m.w32(gain_addr, 1600 if len(frames) % 2 else 100)
+        elif pc == sample+4:
+            assert task not in active
+            active[task] = (m.r[13], m.r[9], m.r[0], m.r[6], set())
+        elif task in active:
+            sp, r9, value, ctx, seen = active[task]
+            if change_gain and pc == 0x3e0fac:
+                assert value in (100, 1600) and m.r32(gain_addr) == value
+                m.w32(gain_addr, 1700-value)
+            elif pc in pointers:
+                assert m.r[pointers[pc]] == sp and m.r32(sp) == value, (hex(pc), hex(sp), value)
+                seen.add(pc)
+            elif pc == gain.SYMS['finish_passes']:
+                assert m.r[13] == sp and m.r[9] == r9 and seen == pointers.keys(), (sp, r9, seen)
+                frame = dict(context=hex(ctx), gain=value, pointers=len(seen))
+                if change_gain:
+                    frame.update(producer=m.r32(gain_addr), shadow=hex(m.r32(0x30210b1c)))
+                    assert frame['producer'] == 1700-value, frame
+                    assert frame['shadow'] == {100: '0x30', 1600: '0xff0020'}[value], frame
+                frames.append(frame)
+                del active[task]
 
-    for pc in (*points, 0x91b95c, 0xc1632604):
+    extra = [sample+4, gain.SYMS['finish_passes'], *pointers] if sample else []
+    if change_gain:
+        assert sample and not module
+        extra.append(0x3e0fac)
+    for pc in (*points, *extra, 0x91b95c, 0xc1632604):
         assert pc not in c.code_hooks
         c.code_hooks[pc] = hit
     c.boot()
@@ -62,7 +103,12 @@ def run(image, manifest, segs, card, module, expected, shots):
         c.run(4800)
         assert not c.errors and not c.r32(0xc1513908) and not c.r32(0xc14098a0), c.errors
         assert all(counts[k] > start[k] for k in points), counts
+        if sample:
+            assert not active and len(frames) == counts[sample]
     r = reader(c.disk)
+    if change_gain:
+        assert {f['gain'] for f in frames} == {100, 1600}
+        assert len({f['context'] for f in frames}) >= 2
     after = r.tree()
     assert not r.problems and all(after[p]['size'] == v['size'] for p, v in before.items()), r.problems
     if module:
@@ -76,7 +122,8 @@ def run(image, manifest, segs, card, module, expected, shots):
     assert spare and min(spare.values()) > 0, spare
     assert c.read_bytes(build.AREA, manifest['size']) == segs[0x43f800][build.AREA-0x43f800:][:manifest['size']]
     return dict(card=card, module_entry=counts[0xc1632604], switches=c.switches, shots=len(pictures),
-                calls={name: counts[k] for k, name in points.items()}, stack_bytes_left=spare)
+                calls={name: counts[k] for k, name in points.items()}, stack_bytes_left=spare,
+                live_snapshots=frames)
 
 
 def main():
@@ -102,6 +149,9 @@ def main():
                                            ('v37_trial', 'fat32', trial, True)]:
         results[label] = run(image, manifest, segs, card, module, expected, 2)
         print('[PASS]', label, results[label], flush=True)
+    if 'gain_base' in manifest:
+        results['injected_ae'] = run(image, manifest, segs, 'exfat', None, False, 2, change_gain=True)
+        print('[PASS] injected_ae', results['injected_ae'], flush=True)
     report = dict(sha256=build.sha(raw), model='RTOS; synthetic peripherals and JPEG data', tests=results)
     (out/'camera_drill.json').write_text(json.dumps(report, indent=2), encoding='utf8')
 

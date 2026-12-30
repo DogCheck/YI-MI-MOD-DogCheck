@@ -1,4 +1,4 @@
-"""Build the SP2 + M9 LUT page SD module in a new output directory. No camera I/O."""
+"""Build V57 (TNCS f3), or historical f3/ISP v1/v1.3 variants. SD module only."""
 import argparse, hashlib, json, os, struct, sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -8,12 +8,13 @@ from pack_m1_lut import item, K, name_mask
 import f2image, look_data
 
 ISP_V1='ea24c1f97a845f4d9ab1653b86ba766cec9e4e0c541863928dcf1ebb957d0e6c'
+ISP_V13='00e12a3c58a0fd3708497db86499a96dbffd51315eb3f39bc201015859d8a6e7'
 
 def build_hud_font():
     # Generate the header and the in-module prefix together, outside the source tree.
     import gen_zh_font as font
     source=(Path(b.ROOT)/'src/mta/lut_page.c').read_text(encoding='utf8')
-    font.CODEPOINTS=sorted(set(font.CODEPOINTS) | {ord(c) for c in source if '\u4e00'<=c<='\u9fff'})
+    font.CODEPOINTS=sorted(set(font.CODEPOINTS) | {ord(c) for c in source+'实时预览' if '\u4e00'<=c<='\u9fff'})
     font.mono=True
     Path(b.OUT).mkdir(parents=True,exist_ok=True)
     font.OUT_H=str(Path(b.OUT)/'hud_zh_font.h')
@@ -21,11 +22,12 @@ def build_hud_font():
 
 class LutPage:
     symbols=dict(lm_done=0x015E0FFC,lm_next=0x015E0FC4,le_old=0x015DA4B4,le_use=0x015DA4CC,
-                 std_record=0x0164D700,le_standard=0x003E686C,
+                 std_record=0x015FB558,le_standard=0x003E686C,
                  lb_old=0x015DA574,lb_use=0x015DA58C,lg_old=0x015DA5C4,lg_use=0x015DA5DC,
                  l_done=0x015F7534,l_swipe_next=0x015F76B0,l_tap_next=0x015F77A4)
     # Patches within the removable v149 module, not in firmware.bin.
     calls={
+        0x015da274:(0xeb0012d9,'lut_exposure',0xeb),
         0x015df274:(0xfa001f2e,'lut_closed',0xeb),
         0x015f00fc:(0xebffc35b,'lut_read_v',0xeb),
         0x015f0418:(0xeb000098,'playback_label_v',0xeb),
@@ -47,31 +49,90 @@ class LutPage:
         0x015F9388:(0xE59F70B8,'lut_hud',0xEB),
     }
     entries=tuple(sorted({x[1] for x in calls.values()}))
-    def __init__(self,fit,fast=False,stall_trial=False,isp_image=None):
+    def __init__(self,fit,fast=False,stall_trial=False,isp_image=None,stock_on_isp=None,sync=False,lensless=False,tncs_image=None):
+        if sync and not isp_image:
+            raise ValueError('--isp-sync requires --isp-f3')
+        if sum(bool(x) for x in (isp_image, stock_on_isp, tncs_image))>1:
+            raise ValueError('Choose one colour pipeline')
+        self.tncs=bool(tncs_image)
+        image=isp_image or stock_on_isp
+        digest=hashlib.sha256(image.read_bytes()).hexdigest() if image else None
+        self.main_isp=digest==ISP_V13
+        if lensless and not (self.main_isp or self.tncs):
+            raise ValueError('--lensless-focus requires ISP v1.3 or TNCS')
+        self.lensless=lensless
+        if self.main_isp and (stock_on_isp or sync):
+            raise ValueError('ISP v1.3 owns live gain and NR. Use --isp-f3 alone, without RAM overrides.')
+        if image and digest not in (ISP_V1,ISP_V13):
+            raise ValueError('Expected the full 3.2-f3 ISP v1 or v1.3 image (read-only input)')
+        self.sync=sync
         self.fast=fast
         self.stall_trial=stall_trial
         self.isp=None
+        self.restore=None
+        # Share the space before the ZIP buffer with the read-only shutter labels.
+        self.guides=b.cc.build([b.ROOT+'src/mta/'+f for f in ('photo_guides.c','shutter_labels.c')],
+            0x164d400,dict(line=0x15fa75c,get_prop=0x15728c),keep=['photo_guides','shutter_names'],
+            defines={'SHUTTER_12500':'1'} if stock_on_isp or sync or self.main_isp or self.tncs else {})
+        if self.guides.base+len(self.guides.data)>0x164d780 or self.guides.bss[1]:
+            raise ValueError('Guides or shutter labels overlap ZIP buffer')
+        self.symbols={**self.symbols,'shutter_names':self.guides.sym['shutter_names']}
+        if image or self.tncs:
+            # Apply the same readiness check to the native film dial and the custom grid.
+            self.calls={**self.calls,0x15f88a0:(0xeba8b8f9,'lut_refresh',0xeb)}
+        if stock_on_isp:
+            # Leave 512 bytes for ZIP streaming and both 4 KiB M9 tables intact.
+            exports=['stock_isp_match','stock_isp_resume','shutter_codes','preview_code']
+            self.restore=b.cc.build([b.ROOT+'src/mta/lut_f3.c'],0x164d980,
+                dict(b.SYMS,try_dis_dsp=b.SYMS['dis_dsp']),defines={'LUT_STOCK_RESTORE':'1'},
+                keep=exports,extra_flags=['-Xclang','-Oz'])
+            self.symbols={**self.symbols,**{name:self.restore.sym[name] for name in exports}}
         if fit['source']!='徕卡M9.cube': raise ValueError('Wrong primary profile')
-        self.d=item('徕卡M9',fit['B'],True)
-        if not isp_image:
+        if self.tncs:
+            import tncs_adapter
+            self.text=tncs_adapter.layout(tncs_image,b.OUT,K.NODES)
+            self.d=bytearray(576)
+            self.d[:89]=item('徕卡M9',fit['A'])[:89]
+            struct.pack_into('<II',self.d,104,40,0x314c394d)
+            self.d[132:572]=name_mask('徕卡M9',2)
+            self.calls={k:v for k,v in self.calls.items() if k not in (0x15da570,0x15da5c0)}
+            self.entries=tuple(sorted({v[1] for v in self.calls.values()}))
+            self.symbols={k:v for k,v in self.symbols.items() if not k.startswith(('lb_', 'lg_', 'le_'))}
+            self.symbols['le_old']=0x15da564
+        else:
+            self.d=item('徕卡M9',fit['B'],True)
+        if not (isp_image or self.tncs):
             self.gamma=b''.join(struct.pack('<2048H',*look_data.gamma_table(f2image.image().read(a,4096),fit['B']['gamma_slopes'])) for a in (0xC09EF75C,0xC09F075C))
             return
-        if hashlib.sha256(isp_image.read_bytes()).hexdigest()!=ISP_V1:
-            raise ValueError('Expected the full 3.2-f3 ISP v1 image (read-only input)')
         # The retired M9 gamma pages now contain code and zeroed work RAM.
         # Never leave a DMA pointer to code, even on a mismatched MAIN.
         self.d=self.d[:100]+bytes(4)+self.d[104:]
-        bridge=['isp1_bound','isp1_prepare','isp1_eq','isp1_request','isp1_tick','isp1_ceq','isp1_roll','isp1_status','isp1_press']
+        bridge=['isp1_bound','isp1_prepare','isp1_eq','isp1_request','isp1_tick','isp1_ceq','isp1_roll','isp1_status','isp1_press','isp1_exposure_key']
+        bridge.append('tncs_match' if self.tncs else 'isp13_match' if self.main_isp else 'isp1_live_nr')
+        bridge+=['photo_id','recent_key','pending','head','tail']
+        sources=['lut_tncs.c' if self.tncs else 'lut_isp_v1.c','lut_history.c']
+        defines={'LUT_TNCS' if self.tncs else 'LUT_ISP_V1':'1'}
+        if sync or self.main_isp or self.tncs:
+            sources.append('shutter_tables.c')
+            bridge+=['shutter_codes','preview_code']
+        if self.main_isp:
+            defines['LUT_ISP_MAIN']='1'
+        if self.lensless:
+            defines['LENSLESS_FOCUS']='1'
+        if sync:
+            defines['LUT_ISP_SYNC']='1'
+            bridge+=['isp_sync']
         exports=bridge+['isp1_active','isp1_updates']
-        self.isp=b.cc.build([b.ROOT+'src/mta/lut_isp_v1.c'],0x164df00,
-            dict(b.SYMS,ceq_end=0x3e68a8,tone_write=0x41e6e8,le_old=self.symbols['le_old'],std_record=self.symbols['std_record']),
-            ram=0x4164f800,ram_size=0x700,defines={'LUT_ISP_V1':'1'},keep=bridge,extra_flags=['-Xclang','-Oz'])
+        links=dict(b.SYMS,ceq_end=0x3e68a8,le_old=self.symbols['le_old'],std_record=self.symbols['std_record'])
+        if not self.tncs:
+            links.update(tone_write=0x41e6e8,v1_nr=0x924034,stock_nr=0x3e5ad0)
+        self.isp=b.cc.build([b.ROOT+'src/mta/'+f for f in sources],0x164d980 if sync or self.main_isp or self.tncs else 0x164db80,
+            links,ram=0x4164f800,ram_size=0x700,defines=defines,keep=bridge,extra_flags=['-I',b.OUT,'-Xclang','-Oz'])
         if self.isp.base+len(self.isp.data)>0x164f800 or self.isp.bss[0]!=0x4164f800:
             raise ValueError('ISP code overlaps work RAM')
         self.symbols={**self.symbols,**{k:self.isp.sym[k] for k in exports}}
-        self.calls={**self.calls,0x15f88a0:(0xeba8b8f9,'lut_refresh',0xeb)}
-        self.gamma=self.isp.data.ljust(8192,b'\0')
-        print('ISP v1 bridge:',len(self.isp.data),'/ 6400 bytes; RAM:',self.isp.bss[1],'/ 1792 bytes')
+        self.gamma=self.isp.data.ljust(0x164ff00-self.isp.base,b'\0')
+        print('TNCS grade:' if self.tncs else 'ISP v1 bridge:',len(self.isp.data),'/',0x164f800-self.isp.base,'bytes; RAM:',self.isp.bss[1],'/ 1792 bytes')
     def install(self,combined,o,orig):
         if hashlib.sha256(orig).hexdigest()!='99a838893d2635713c2570c36df8e3847f59fbac1080806389069c1becc501da':raise ValueError('Require original v149')
         if self.stall_trial:
@@ -80,10 +141,10 @@ class LutPage:
                 off=va-b.PLUS_LOW
                 if struct.unpack_from('<H',combined,off)[0]!=expected:raise ValueError(hex(va))
                 struct.pack_into('<H',combined,off,0x46c0)
-        start=0x164D1B0-b.PLUS_LOW;bank=0x164D3F0-b.PLUS_LOW;gamma=0x164DF00-b.PLUS_LOW
+        start=0x164D1B0-b.PLUS_LOW;bank=0x164D3F0-b.PLUS_LOW;gamma=(self.isp.base if self.isp else 0x164DF00)-b.PLUS_LOW
         if self.fast:
             # 120 rows of 180 independent stamps, padded to six words.
-            map=0x164C640
+            map=0x164C660
             map_size=120*24
             if o.base+len(o.data)>map or map+map_size>0x164D1B0:
                 raise ValueError(f'No space for SP3 ownership map (extension ends at 0x{o.base+len(o.data):X})')
@@ -92,10 +153,23 @@ class LutPage:
         if o.base+len(o.data)>0x164D1B0 or any(combined[start:b.ADRP_OFF]):raise ValueError('LUT region overlap; do not publish')
         assert start+len(self.d)==bank and gamma+len(self.gamma)==b.ADRP_OFF
         combined[start:bank]=self.d;combined[gamma:b.ADRP_OFF]=self.gamma
+        if self.restore:
+            pos=self.restore.base-b.PLUS_LOW
+            end=pos+len(self.restore.data)
+            if self.isp or self.restore.bss[1] or end>gamma or any(combined[pos:end]):
+                raise ValueError('Startup guard overlaps M9 gamma or ZIP buffer')
+            combined[pos:end]=self.restore.data
+            o.sym['shutter_codes']=self.restore.sym['shutter_codes']
+            print('ISP v1 startup guard:',end-pos,'/',gamma-pos,'bytes')
         if self.isp:
+            if self.tncs:
+                import tncs_adapter
+                tncs_adapter.retire_legacy(combined,b.PLUS_LOW,self.text)
+            if self.main_isp or self.sync or self.tncs:
+                o.sym['shutter_codes']=self.isp.sym['shutter_codes']
             for name in ('layers','refresh','queued','completed','serial','changed_at','pair'):
                 o.sym['isp1_'+name]=self.isp.sym[name]
-            (Path(b.OUT)/'isp1.lst').write_text(b.cc.listing(self.isp),encoding='utf8')
+            (Path(b.OUT)/('tncs_grade.lst' if self.tncs else 'isp1.lst')).write_text(b.cc.listing(self.isp),encoding='utf8')
         for va,(expected,name,op) in self.calls.items():
             off=va-b.PLUS_LOW
             if struct.unpack_from('<I',combined,off)[0]!=expected:raise ValueError(f'Unexpected v149 code: {va:x}')
@@ -103,18 +177,9 @@ class LutPage:
             if (delta&3) or not 0<=delta<0x2000000: raise ValueError('ARM branch outside range')
             struct.pack_into('<I',combined,off,(op<<24)|(delta>>2))
         # Keep the native plane-2 transaction. The old grid location holds font data.
-        guides=b.cc.build([b.ROOT+'src/mta/photo_guides.c'],0x164d400,
-            dict(line=0x15fa75c,get_prop=0x15728c),keep=['photo_guides'])
-        if guides.base+len(guides.data)>0x164d700 or guides.bss[1]:raise ValueError('Guide overlap')
+        guides=self.guides
         pos=guides.base-b.PLUS_LOW
         combined[pos:pos+len(guides.data)]=guides.data
-        # Standard uses its actual colour nodes, not an identity LUT. Only the
-        # CEQ reader consumes this record; v149 supplies the eight other looks.
-        standard=K.record(*K.to_units(K.Look())).ljust(112,b'\0')
-        pos=self.symbols['std_record']-b.PLUS_LOW
-        if pos+len(standard)>0x164d780-b.PLUS_LOW or any(combined[pos:pos+len(standard)]):
-            raise ValueError('Standard CEQ record overlap')
-        combined[pos:pos+len(standard)]=standard
         for i in range(8):
             mode,key=struct.unpack_from('<II',orig,0x160c3b4-b.PLUS_LOW+i*112+104)
             if (mode,key)!=(0x29+i,0x324b4f4c+(i<<24)):raise ValueError('Unexpected native look order')
@@ -169,6 +234,16 @@ class LutPage:
         off=0x15fa918-b.PLUS_LOW
         if len(labels)!=244 or any(combined[off:off+244]):raise ValueError('film region occupied')
         combined[off:off+244]=labels
+        # The two HSL records at 15FAA18 and 15FAAB0 must stay writable.
+        # Put Standard's CEQ after the retired hit-test stub, not in either buffer.
+        standard=K.record(*K.to_units(K.Look())).ljust(112,b'\0')
+        addr=self.symbols['std_record']
+        pos=addr-b.PLUS_LOW
+        if not 0x15fb554<=addr<=0x15fb5cc-len(standard) or any(combined[pos:pos+len(standard)]):
+            raise ValueError('Standard CEQ record overlap')
+        combined[pos:pos+len(standard)]=standard
+        if any(combined[0x15faa18-b.PLUS_LOW:0x15fab20-b.PLUS_LOW]):
+            raise ValueError('HSL scratch space occupied')
         retire(0x15fb61c,0x15fb680)
         retire(0x160f96c,0x160f9a8)
         retire(0x15f9840,0x15fa26c)
@@ -187,14 +262,19 @@ class LutPage:
         disp=o.sym['lut_index']-((va+4)&~3)
         if disp&3 or not 0<=disp<0x400000:raise ValueError('Thumb to ARM range')
         struct.pack_into('<HH',combined,off,0xF000|((disp>>12)&2047),0xE800|((disp>>1)&2046))
-        print('Page 4003: M9 B + 26 optional slots; actual free bytes before LUT:',hex(0x164D1B0-(o.base+len(o.data))))
+        print('Page 4003:', 'TNCS M9 A' if self.tncs else 'M9 B', '+ 26 optional slots; free bytes before LUT:',hex(0x164D1B0-(o.base+len(o.data))))
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('cube',type=Path,nargs='?');ap.add_argument('--out',type=Path,required=True)
     ap.add_argument('--stall-trial',action='store_true',help='opt in to V33 stall behavior (manual recovery may be necessary)')
     ap.add_argument('--fit',type=Path,help='reuse an existing cube2look --front result from this source')
-    ap.add_argument('--isp-f3',type=Path,help='V40 for the full 3.2-f3 ISP v1 image; read only, not distributed')
+    colour=ap.add_mutually_exclusive_group()
+    colour.add_argument('--tncs-f3',type=Path,help='V57: full TNCS 3.2-f3 image (read-only input)')
+    colour.add_argument('--isp-f3',type=Path,help='Full 3.2-f3 ISP v1 or v1.3 image; v1.3 selects V54 (no RAM colour restore)')
+    ap.add_argument('--isp-sync',action='store_true',help='V53: use with --isp-f3 for live gain snapshots and V52 shutter limits')
+    ap.add_argument('--lensless-focus',action='store_true',help='V55: allow AF-S/AF-C selection without a lens on the photo HUD')
+    colour.add_argument('--stock-on-isp-f3',type=Path,help='V52: RAM colour restore, M meter, 1/12500 stills with or without flash (read-only full image)')
     ap.add_argument('--fast-peaking',action='store_true',help='use SP3; omit for the LUT-only SP2 reference build')
     a=ap.parse_args();root=a.out.resolve();cube=a.cube
     if cube:
@@ -209,12 +289,13 @@ def main():
             dst.parent.mkdir(parents=True,exist_ok=True)
             dst.write_bytes(a.fit.read_bytes())
     else:
-        fit=dict(source=cube.name,B=K.describe(*K.convert(K.lut.Cube.read(str(cube)),True)))
+        fit=dict(source=cube.name)
+        fit['A' if a.tncs_f3 else 'B']=K.describe(*K.convert(K.lut.Cube.read(str(cube)),not a.tncs_f3))
         (root/'fit').mkdir(parents=True,exist_ok=True)
         (root/'fit'/f'{cube.stem}.json').write_text(json.dumps(fit,indent=2),encoding='utf8')
     b.OUT=str(root/'build')+'/';b.FINAL=str(root/'trial')+'/'
     build_hud_font()
-    b.main(lut=LutPage(fit,a.fast_peaking,a.stall_trial,a.isp_f3))
+    b.main(lut=LutPage(fit,a.fast_peaking,a.stall_trial,a.isp_f3,a.stock_on_isp_f3,a.isp_sync,a.lensless_focus,a.tncs_f3))
     print('SHA-256',hashlib.sha256((root/'trial/M1PLUS.BIN').read_bytes()).hexdigest())
 
 if __name__=='__main__':main()

@@ -1,8 +1,22 @@
 # YI-MI-MOD-DogCheck
 
-小蚁 M1 的社区修改项目，面向 3.2-f3 和 3.2+ v149 增强模块。代码仓库提供增量源码、构建工具和离线测试，打包好的文件在 [Releases](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases)。
+小蚁 M1 的社区修改项目，基于 3.2-f3 和 3.2+ v149。我们改了拍摄界面、曝光预览、快门和峰值对焦，做了 Windows LUT 转换工具，并把 **@番茄君** 的色彩、降噪和自动白平衡方案从 3.1-cn 移植到了 3.2-f3。
 
-## V42 完整包（实验版）
+**[我们做了什么](docs/PROJECT_HISTORY.md) · [拍摄与调色操作](docs/FEATURES.md) · [外置 LUT 格式](docs/LUT_FORMAT.md) · [历次成品发布](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases)**
+
+## V58 AF：半按快门横纹修复
+
+本次公开的是 **V58 主固件的修改源码、构建方法和离线验证记录**。V58 修正照片自动对焦时临时切换取景增益的方式，保留 V57 的 TNCS 色彩和白平衡。**配套模块仍为 V57**，没有单独的 V58 `M1PLUS.BIN`，原有 `M1LUT.BIN` 也不需要重做。
+
+| 想了解 | 从这里开始 |
+| --- | --- |
+| 半按为什么会出现横纹，改了哪四处 | [V58 实现、实测与复现步骤](docs/TNCS_V58_AF.md) |
+| 如何接入色彩管线，为什么出现成片偏紫、模块不加载 | [V57 色彩与白平衡](docs/TNCS_V57.md) · [早期 ISP v1 实验](docs/ISP_V1.md) |
+| 哪些地址变了，哪些不能改 | [3.1-cn 到 3.2-f3 的 34 处地址对照](docs/TNCS_ADDRESSES.md) · [构建清单](docs/v58/manifest.json) |
+
+> **实机反馈**：测试机在 AF-S / AF-C 半按时不再出现此前的横纹，取景流畅。仍有偶发整机卡死，原因未确认。这不是稳定版或刷机安全保证。下面的 V42 下载使用旧版 ISP，不能与 TNCS 混装。
+
+## V42 历史完整包（ISP v1 实验版）
 
 **[下载完整 ZIP](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases/download/v42-isp1/YI-M1-DogCheck-V42-ISP1-Full-2026-12-29.zip)** · [文件用途、安装前检查与校验值](docs/V42_ISP1_RELEASE.md) · [发布页](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases/tag/v42-isp1)
 
@@ -12,25 +26,33 @@
 
 ZIP 的 SHA-256：`F52F868C40D99B6C3DDC6A1A777CD206428E3B1A7F4F9EE6C468C93BC3029B6F`
 
-## V40 与 ISP v1（实验版）
+## V47 原色 LUT 兼容版（实验版）
 
-以下是 V40 的历史说明，V42 的适配条件和检查方法见[完整包说明](docs/V42_ISP1_RELEASE.md)。
+V47 修正了 V46 兼容版在取景已经启动、快门尚未归零等情况下可能连界面和菜单一起跳过的问题。沿用 V37 的 LUT、M9 和 HSL 实现，保留新版取景界面、回放索引和实时预览开关。[版本选择、构建和回退](docs/FEATURES.md#原色-lut)。不支持官方 3.2-cn。
+
+以下是 V41 至 V47 的历史说明，不适用于 TNCS。V42 的适配条件和检查方法见[完整包说明](docs/V42_ISP1_RELEASE.md)。
 
 **新 ISP 色彩管线与降噪方案作者：@番茄君。** 本项目将其 3.1-cn 方案移植到 3.2-f3 主固件，并在 SD 卡模块中适配胶片、外置 LUT 和七色 HSL。[方案出处、构建输入与验证记录](docs/ISP_V1.md)
 
 | 相机当前的主固件 | 对应的 SD 卡模块 |
 | --- | --- |
-| 普通 3.2-f3，未安装 ISP v1 | [V37](#v37-取景调色)，无需更换主固件 |
-| 已安装本项目 3.2-f3 ISP v1 完整版 | [V40 测试模块](docs/FEATURES.md#v40-专用测试模块)，原有 `M1LUT.BIN` 和转换工具可继续使用 |
+| 普通 3.2-f3，未安装 ISP v1 | V46 普通版或 V47 兼容版，使用原色管线 |
+| 已安装本项目 3.2-f3 ISP v1 完整版 | V47 兼容版在内存中恢复原色和原降噪；继续用新管线则选 V45 |
 
-**两种主固件的版本字符串相同。** 不确定版本时请保留现有模块。V40 不是普通 3.2-f3 的直接升级包，也不能靠替换 `M1PLUS.BIN` 安装新色彩管线。
+**两种主固件的版本字符串相同。** 不确定版本时请保留现有模块。V45 不是普通 3.2-f3 的直接升级包，也不能靠替换 `M1PLUS.BIN` 安装新色彩管线。
 
-V40 调整了切换胶片时的颜色参数写入顺序，并增加[取景与 JPEG 亮度对照](docs/FEATURES.md#取景与-jpeg-对照)。**偶发横纹及成片偏暗仍待实拍验证。** 模拟器只能检查参数与调用顺序，不能证明屏幕与 JPEG 看起来一致。
+V45 在「设置 → 基础设置 → 第 2 页」加入「实时预览」。每次开机默认开启，关闭后使用原机取景亮度目标。开启时会进一步校正 P、A、M 档的小幅亮度偏差，不改变拍照曝光。另在切换滤镜时增加快门和写卡状态检查，并保留本次开机最近一次疑似横纹记录。
+
+V44 将实时曝光预览扩展到 M 档，P、A、M 档支持固定及自动 ISO，在普通取景测光仍工作时保留半按预览。只改取景目标，不改变拍照曝光。真机亮度一致性仍需实拍验证。
+
+V42 扩大取景顶栏的触摸范围，轻微滑动仍选中按下的按钮，并居中对齐挡位字母和顶栏参数。
+
+V41 按实际曝光记录回放用的滤镜名称，半按时暂缓取景调色，增加[半按横纹复测](docs/FEATURES.md#半按横纹复测)，并保留[取景与 JPEG 亮度对照](docs/FEATURES.md#取景与-jpeg-对照)。**偶发横纹及预览与成片的亮度差仍待实拍验证。** 模拟器只能检查参数与调用顺序，不能证明屏幕与 JPEG 看起来一致。
 
 ## 取景与胶片
 
 - [取景界面](src/mta/lut_page.c)：点选参数后使用波轮调整，支持多页 LUT、七色分区调色、整体饱和度、滤镜强度、DATE 和 LIVE 控制。
-- [1/8000 快门](src/mta/shutter.c)：扩展手动快门档位，并修复取景 UI 和自动曝光无法显示或到达高速档的问题。
+- [快门与测光](src/mta/shutter.c)：从早期 1/8000 标签与波轮修复扩展到 1/12500 秒实验档位。控制值不等于实测曝光时间，也不是闪光高速同步，见[历史对照](docs/FEATURES.md#18000-快门与-ui-修复)。
 - [软件峰值](src/mta/soft_peak.c)：手动对焦辅助，支持颜色和灵敏度调整。构图线和测光标记见 [photo_guides.c](src/mta/photo_guides.c)。
 - [Windows LUT 工具](tools/m1lut_native/M1LutTool.cs)：拖入 `.cube` 或已有 `M1LUT.BIN`，生成或追加色表。更新前请另存备份。
 
@@ -64,8 +86,8 @@ V33 保留 V32 的采样日志，只跳过 `stands, switch at ON` 对应的两�
 
 ## 参考与致谢
 
-感谢 **@番茄君** 制作新 ISP 色彩管线并提供《小蚁 M1（3.1-cn / IMX269）ISP 色彩与降噪方案可复现技术规范》。色彩矩阵、CEQ24、主 Gamma、暗部色彩与 2D 降噪方案均来自该规范。
+感谢 **@番茄君** 制作 ISP 色彩、降噪和自动白平衡方案，提供最终版《小蚁 M1（3.1-cn / IMX269）ISP 色彩与降噪方案可复现技术规范》和完整 Gamma 补充表。DogCheck 负责 3.2-f3 接入、增益单位适配、AF 修正及与 SD 模块的配合。[输入文件与来源](docs/TNCS_V58_AF.md#参考与输入)
 
-感谢 [XiaoyiM1-reverse/yim1-m1-repro](https://github.com/XiaoyiM1-reverse/yim1-m1-repro) 的复现工作、增强模块、工具链和技术文档。原始固件修改资料作者为李叶（小红书 @奶狗酸奶）。本项目是独立的社区修改，不是官方发布。
+感谢 [XiaoyiM1-reverse/yim1-m1-repro](https://github.com/XiaoyiM1-reverse/yim1-m1-repro) 的复现工作、增强模块、工具链、模拟器和 [3.1base 地址研究](https://github.com/XiaoyiM1-reverse/yim1-m1-repro/tree/3.1base)。原始固件修改资料作者为李叶（小红书 @奶狗酸奶）。本项目是独立的社区修改，不是官方发布。
 
 上游 MIT 声明见 [LICENSE](LICENSE)。原作者和第三方材料另有许可说明，详见 [LICENSES.md](LICENSES.md)。

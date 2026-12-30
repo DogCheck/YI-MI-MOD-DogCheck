@@ -48,6 +48,8 @@ class TestFastMeter(unittest.TestCase):
                         (0x416A0000, 0x10000), (0x1000000, 0x20000),
                         (0xC09B0000, 0x20000), (0xC1400000, 0x200000)]:
             u.mem_map(a, size)
+        if 'isp_sync' in self.sym:
+            u.mem_map(0x4164f000,0x1000)
         u.mem_write(0x2000, self.stock)
         u.mem_write(ALIAS+0x2000, self.stock)
         u.mem_write(0x15DA000, self.img)
@@ -153,6 +155,7 @@ class TestFastMeter(unittest.TestCase):
         load(2)
         for a, x in [(DIAL, 0), (DIAL, 2), (DIAL, 3), (DIAL, 4), (MODE, 1), (PAGE, 0),
                      (SP+24, 0x364008), (SP+80, 0x364994), (0xC1513908, 1),
+                     (0xC15147C8, 1), (0xC15147C8, 2), (0xC15147C8, 3),
                      (0xC15147B4, 1), (0xC15147B8, 1), (0xC15147C0, 2),
                      (STATE+0xE6, 1), (0xC1401123, 1), (0xC1514787, 1),
                      (PARAM+0x40, 3), (PARAM+0x28, 90), (PARAM+0x18, 144)]:

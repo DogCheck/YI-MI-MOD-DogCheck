@@ -70,7 +70,7 @@ KEEP = (
     "ext_4004_enter ext_4004_draw ext_4004_msg ext_4004_exit usb_sel_v usb_plug_v usb_unplug_v usb_ui_v usb_1d00_v usb_pgsw_v wifi_stop_v dev_wifi_force_stop dev_wifi_sess_guard dev_keep_wifi dev_uvc_ep0_hook dev_uvc_cfgdesc_hook dev_usb_setup_hook dev_uvc_tx_hook mta_stop mta_step mta_tick mta_get_dev_label "
     "mta_log_ptr mta_log_size m1_wifi_install_cpu2_p2p_hook m1_wifi_set_p2p_enable m1_wifi_get_cpu2_p2p_status "
     "m1_ble_scan m1_ble_handshake m1_wifi_start_ap m1_wifi_stop_ap m1_wifi_state "
-    "g_orig_web g_orig_pmsg"
+    "g_orig_web g_orig_pmsg ext_snd_pcm_buf"
 ).split()
 
 
@@ -134,10 +134,33 @@ def main(lut=None):
         defines.update(LUT_PAGE='1', LUT_COLD='__attribute__((noinline))')
         if lut.fast: defines['SP3_FAST']='1'
         if lut.stall_trial: defines['STALL_TRIAL']='1'
-        if getattr(lut,'isp',None): defines['LUT_ISP_V1']='1'
+        if getattr(lut,'restore',None) or getattr(lut,'sync',False) or getattr(lut,'main_isp',False) or getattr(lut,'tncs',False):
+            defines['SHUTTER_12500']='1'
+        if getattr(lut,'main_isp',False):
+            defines['LUT_ISP_MAIN']='1'
+        if getattr(lut,'lensless',False):
+            defines['LENSLESS_FOCUS']='1'
+        if getattr(lut,'sync',False):
+            defines['LUT_ISP_SYNC']='1'
+            src.append(ROOT + 'src/mta/isp_sync.c')
+        if getattr(lut,'isp',None):
+            defines['LUT_TNCS' if getattr(lut,'tncs',False) else 'LUT_ISP_V1']='1'
+            defines['ISP_CODE']='%#xu'%lut.isp.base
+        else:
+            src.append(ROOT + 'src/mta/lut_history.c')
+            if getattr(lut, 'restore', None):
+                defines.update(LUT_STOCK_RESTORE='1',ISP_CODE='%#xu'%lut.restore.base)
+            else:
+                src.append(ROOT + 'src/mta/lut_f3.c')
+        # Only mta_step calls these. Let the linker specialize their
+        # constant arguments without changing the module's stack policy.
+        keep.remove('m1_ble_scan')
+        keep.remove('m1_ble_handshake')
         src.append(ROOT + 'src/mta/lut_page.c')
         syms.update(lut.symbols)
         keep.extend(lut.entries)
+    else:
+        src.append(ROOT + 'src/mta/shutter_labels.c')
 
     end = EXT_BASE + EXT_MAX
     while True:
@@ -178,17 +201,34 @@ def main(lut=None):
     while len(combined) & 3:
         combined.append(0)
 
-    # Stop author's Live Photo audio ring buffer (0x41641200..0x416AFDFF, 0x6EC00 B)
-    # from overwriting our extension/ADRP/BSS/RAM.
-    for va, expected, name in (
-        (0x015DFA84, 0xE92D47F0, "snd_step"),
-        (0x015E053C, 0xE92D4070, "snd_zero"),
+    # d5392ab: reserve the end of the original clip ring for Live audio.
+    # take() relies on the original 0x2f000 byte DMA-to-mono offset.
+    dma, mono = 0x1D4B0000, 0x1D4DF000
+    assert 0x1D203C00 + 0x2A8000 <= dma and dma + 192000 <= mono
+    assert mono - dma == 0x2F000 and mono + 0x6EC00 <= 0x1D54E400
+    delta = o.sym['ext_snd_pcm_buf'] - 0x015E04E8 - 8
+    assert not delta & 3 and 0 <= delta < 0x2000000
+    for va, expected, new_word, name in (
+        (0x015DDA18, 0xFFCB57FF, 0xFFD57FFF, 'place: -(RINGSZ+1)'),
+        (0x015DEF78, 0xE3A02B2A, 0xE3A02902, 'clip: mov r2, #0x8000'),
+        (0x015DEF7C, 0xE382270D, 0xE382282A, 'clip: orr r2, r2, #0x2a0000'),
+        (0x015DF988, 0x01612200, dma, 'snd_yield: DMA'),
+        (0x015E00C4, 0x01612200, dma, 'snd_step: DMA'),
+        (0x015E00C8, 0xFE9EDE00, -dma & 0xFFFFFFFF, 'snd_step: -DMA'),
+        (0x015E00D0, 0xFEA1CC00, (192000-dma) & 0xFFFFFFFF, 'snd_step: DMASZ-DMA'),
+        (0x015E0298, 0x41612200, 0x40000000 + dma, 'take: VIEW+DMA'),
+        (0x015E04E8, 0xEBB881FC, 0xEB000000 | (delta >> 2), 'prepare: bl ext_snd_pcm_buf'),
+        (0x015E0538, 0x00584880, dma >> 2, 'prepare: DMA>>2'),
+        (0x015E05BC, 0x41641200, 0x40000000 + mono, 'snd_zero: VIEW+MONO'),
+        (0x015E0764, 0xE3A00C12, 0xE3A00ADF, 'snd_range: mov r0, #0xdf000'),
+        (0x015E076C, 0xE3800759, 0xE3800575, 'snd_range: orr r0, r0, #0x1d400000'),
+        (0x015E07C0, 0x016AFE01, mono + 0x6EC00 + 1, 'snd_range: SNDEND+1'),
     ):
         off = va - PLUS_LOW
         got = struct.unpack_from("<I", combined, off)[0]
         assert got == expected, f"{name} at 0x{va:08x}: got 0x{got:08x}, expected 0x{expected:08x}"
-        struct.pack_into("<I", combined, off, 0xE12FFF1E)  # bx lr
-        print(f"  patched {name} (0x{va:08X}): 0x{got:08X} -> 0xE12FFF1E (bx lr)")
+        struct.pack_into("<I", combined, off, new_word)
+        print(f"  reloc {name} (0x{va:08X}): 0x{got:08X} -> 0x{new_word:08X}")
 
     # Patch ALL FOUR literal-pool callback slots of author's Page 0x4004 (AirDrop swipe-up entry)
     for slot_va, expected, sym_name in (

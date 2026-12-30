@@ -1,4 +1,4 @@
-"""Compare a V40 /lut snapshot with its original 4:3 JPEG. Offline, read-only."""
+"""Compare an ISP v1 or TNCS /lut snapshot with its original 4:3 JPEG. Offline, read-only."""
 import argparse
 import json
 from pathlib import Path
@@ -7,8 +7,10 @@ from PIL import Image
 
 
 def compare(status, filename):
-    if not isinstance(status, dict) or status.get('hud') != 40 or status.get('isp') != 1:
-        raise ValueError('Expected a V40 ISP v1 /lut response')
+    if not isinstance(status, dict) or status.get('isp') != 1 or not (
+            status.get('hud') in (40,41,42,43,44,45,53) or
+            (status.get('hud'), status.get('pipeline')) in ((56, 'TNCS-DC1'), (57, 'TNCS-57'))):
+        raise ValueError('Expected a V40-V45, V53, V56 or V57 /lut response')
     pre, shot = status.get('pre'), status.get('shot')
     for values in (pre, shot):
         if not isinstance(values, list) or len(values) != 8 or not all(

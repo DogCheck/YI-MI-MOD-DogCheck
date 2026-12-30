@@ -1,0 +1,121 @@
+{
+  "model": "Unicorn ARM basic-block instruction estimate, not CPU time or FPS",
+  "firmware": "f4a7708480a7a2b5f0385f78373a08b3478bf5c925d6a7fea0a014abe1126c80",
+  "prior": "3b10b56ffe49250397379e3cb17f49f1cbdbbb21d37fa6e87ca5444148ef9add",
+  "before": {
+    "module": "96b7abf9c349efd0a2a76671099ee2bd55094c0f75252583025149b4f11d9c0e",
+    "modes": [
+      {
+        "marks": 449,
+        "mask": "2ef662a8a55da99df570775a1eaa7a028a9a6eb7bba247f0cf79dda8e5aedb63",
+        "reads": 98931,
+        "instructions": 1079872
+      },
+      {
+        "marks": 583,
+        "mask": "b1d90750d9dbfda1ae0ce3bb78ea54f26fbf3ac4b38af195634c2038b36eade9",
+        "reads": 82907,
+        "instructions": 1009061
+      },
+      {
+        "marks": 411,
+        "mask": "e1d0040b6a320b8637f261f0af31757f017d1c95dd6e7ec89d10f15262d34db2",
+        "reads": 48594,
+        "instructions": 675404
+      },
+      {
+        "marks": 211,
+        "mask": "3aa26cd9c14f53c89e152a7208530b6f26b13a095548f0b95d639fde2c5449a5",
+        "reads": 21160,
+        "instructions": 347943
+      },
+      {
+        "marks": 0,
+        "mask": "e3891b1079771ab111c558e03ee65f482f4fee1345a85e83e384920aae0f04eb",
+        "reads": 12240,
+        "instructions": 228486
+      },
+      {
+        "marks": 0,
+        "mask": "e3891b1079771ab111c558e03ee65f482f4fee1345a85e83e384920aae0f04eb",
+        "reads": 7680,
+        "instructions": 170202
+      }
+    ],
+    "boundaries": {
+      "96": "d997fc19938b8a44e3cb84663c75418ed59778e81a2056f954903e93a89a6111",
+      "511": "9fae48305ec7602ba9ea5eb3ee0da67c455848b749682c679c38f0a78e4861cc",
+      "512": "909f64810963c3d9108fcb42049ad7011a5d9b54b6b9a740772f5117d4186f77",
+      "513": "ec45a850d7019c28d66455da3465bf70cdc04de37d5403471d56352d7b5b68fc",
+      "1023": "a994de9f9134c6e9a979f14980b4a35bc6314f85569fa09dafd3ea2d3ab66625",
+      "1024": "b25ebdefc9e7def26a5e90528b8a1cc721cd4506edba791db7d90b6eae37cd91",
+      "1025": "5d688efba382e8628e9f4b016e287e2fbc1da1ac67aa11ecd752be8cef53243a",
+      "1152": "0f63938b7cb7e54b2467414c3977b01fb0f78197c3244727d449c6ef9c5182db",
+      "1535": "8c1669c18928d0958b0c713e9ed18f5c774c9d60c5480050266991a9430ded24",
+      "1536": "872e82434e5ed9a130074d8977ec09282e8d54f82f8c07d29c6e10c37a084f5f",
+      "1537": "8cd2161fb8d1a314d53ab0f40653c4b5741edb527249901dff4a5a9df182ee20",
+      "2047": "12ac3796f724642f0d5d2714ec75f45f0e154687a441211d25abc0aa87934403",
+      "2048": "5acc6087b5fbe2bc9eeb416d57008717f9c0e29d9a0476e43a4e5055d6d66d5d",
+      "2049": "3b06ff34610d583195f79712e14f11482473bb840ef3a9ac2180936c634f1cfe",
+      "16384": "ccb808d91f5ab2dd48d8bb954fa59fc38dbb783d3358334c4dd6b3e814d6f376"
+    }
+  },
+  "after": {
+    "module": "01fe4fd9985d647695faed1579c284234de3d3ace83c06ee16e72a940008e53b",
+    "modes": [
+      {
+        "marks": 449,
+        "mask": "2ef662a8a55da99df570775a1eaa7a028a9a6eb7bba247f0cf79dda8e5aedb63",
+        "reads": 84065,
+        "instructions": 959182
+      },
+      {
+        "marks": 583,
+        "mask": "b1d90750d9dbfda1ae0ce3bb78ea54f26fbf3ac4b38af195634c2038b36eade9",
+        "reads": 86185,
+        "instructions": 744293
+      },
+      {
+        "marks": 411,
+        "mask": "e1d0040b6a320b8637f261f0af31757f017d1c95dd6e7ec89d10f15262d34db2",
+        "reads": 50362,
+        "instructions": 554535
+      },
+      {
+        "marks": 211,
+        "mask": "3aa26cd9c14f53c89e152a7208530b6f26b13a095548f0b95d639fde2c5449a5",
+        "reads": 21396,
+        "instructions": 286455
+      },
+      {
+        "marks": 0,
+        "mask": "e3891b1079771ab111c558e03ee65f482f4fee1345a85e83e384920aae0f04eb",
+        "reads": 12240,
+        "instructions": 188586
+      },
+      {
+        "marks": 0,
+        "mask": "e3891b1079771ab111c558e03ee65f482f4fee1345a85e83e384920aae0f04eb",
+        "reads": 7680,
+        "instructions": 141978
+      }
+    ],
+    "boundaries": {
+      "96": "d997fc19938b8a44e3cb84663c75418ed59778e81a2056f954903e93a89a6111",
+      "511": "9fae48305ec7602ba9ea5eb3ee0da67c455848b749682c679c38f0a78e4861cc",
+      "512": "909f64810963c3d9108fcb42049ad7011a5d9b54b6b9a740772f5117d4186f77",
+      "513": "ec45a850d7019c28d66455da3465bf70cdc04de37d5403471d56352d7b5b68fc",
+      "1023": "a994de9f9134c6e9a979f14980b4a35bc6314f85569fa09dafd3ea2d3ab66625",
+      "1024": "b25ebdefc9e7def26a5e90528b8a1cc721cd4506edba791db7d90b6eae37cd91",
+      "1025": "5d688efba382e8628e9f4b016e287e2fbc1da1ac67aa11ecd752be8cef53243a",
+      "1152": "0f63938b7cb7e54b2467414c3977b01fb0f78197c3244727d449c6ef9c5182db",
+      "1535": "8c1669c18928d0958b0c713e9ed18f5c774c9d60c5480050266991a9430ded24",
+      "1536": "872e82434e5ed9a130074d8977ec09282e8d54f82f8c07d29c6e10c37a084f5f",
+      "1537": "8cd2161fb8d1a314d53ab0f40653c4b5741edb527249901dff4a5a9df182ee20",
+      "2047": "12ac3796f724642f0d5d2714ec75f45f0e154687a441211d25abc0aa87934403",
+      "2048": "5acc6087b5fbe2bc9eeb416d57008717f9c0e29d9a0476e43a4e5055d6d66d5d",
+      "2049": "3b06ff34610d583195f79712e14f11482473bb840ef3a9ac2180936c634f1cfe",
+      "16384": "ccb808d91f5ab2dd48d8bb954fa59fc38dbb783d3358334c4dd6b3e814d6f376"
+    }
+  }
+}

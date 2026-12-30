@@ -1,0 +1,79 @@
+{
+  "firmware": "50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+  "module": "01fe4fd9985d647695faed1579c284234de3d3ace83c06ee16e72a940008e53b",
+  "checks": {
+    "installer_ranges": 26,
+    "guard_probes": 32,
+    "legacy_table_bytes_erased": 65824,
+    "adrp_unchanged": 350692,
+    "m9_fit": "A"
+  },
+  "boot": {
+    "matched FAT32": {
+      "entries": [
+        "0x91b95c",
+        "0xc1632604",
+        "0xc15da024"
+      ],
+      "tick": "0xeb583153",
+      "installed": true,
+      "loader_state": 1,
+      "image": "50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+      "module": "01fe4fd9985d647695faed1579c284234de3d3ace83c06ee16e72a940008e53b"
+    },
+    "matched exFAT": {
+      "entries": [
+        "0x91b95c",
+        "0xc1632604",
+        "0xc15da024"
+      ],
+      "tick": "0xeb583153",
+      "installed": true,
+      "loader_state": 1,
+      "image": "50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+      "module": "01fe4fd9985d647695faed1579c284234de3d3ace83c06ee16e72a940008e53b"
+    },
+    "absent": {
+      "entries": [
+        "0x91b95c"
+      ],
+      "tick": "0xeb003628",
+      "installed": false,
+      "loader_state": 0,
+      "image": "50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+      "module": null
+    },
+    "damaged": {
+      "entries": [
+        "0x91b95c"
+      ],
+      "tick": "0xeb003628",
+      "installed": false,
+      "loader_state": 0,
+      "image": "50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+      "module": "8908c35f001b1c79d2e2c57b95848e9e2509740d377eacf3c2e73f9e97558172"
+    },
+    "V55 on TNCS": {
+      "entries": [
+        "0x91b95c",
+        "0xc1632604"
+      ],
+      "tick": "0xeb003628",
+      "installed": false,
+      "loader_state": 1,
+      "image": "50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3",
+      "module": "7d1b6d336725ae2164aa37fa6965b74fe683c8f20159c3e6e7aaae42fe4e40ec"
+    },
+    "V57 on original f3": {
+      "entries": [
+        "0x91b95c",
+        "0xc1632604"
+      ],
+      "tick": "0xeb003628",
+      "installed": false,
+      "loader_state": 1,
+      "image": "c3fbfc8875e734e68c2e18688a6dd17ddfe3687257bf85c9c72da93ac5a2d84a",
+      "module": "01fe4fd9985d647695faed1579c284234de3d3ace83c06ee16e72a940008e53b"
+    }
+  }
+}

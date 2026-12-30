@@ -14,8 +14,8 @@ const u8 sp_ink[5]={0xed,0xdc,0xea,0xf3,0xdb};
 static u32 previous,started;
 #ifdef SP3_FAST
 volatile u32 sp_gap_ms;
-#define OWN ((volatile u32 *)0x4164c640u)
-_Static_assert(0x4164c640u+120*6*4<=0x4164d1b0u,"OSD ownership map");
+#define OWN ((volatile u32 *)0x4164c660u)
+_Static_assert(0x4164c660u+120*6*4<=0x4164d1b0u,"OSD ownership map");
 #endif
 
 u32 sp_focus(void) {
@@ -42,15 +42,17 @@ HOT int contrast(u32 a,u32 b) {
 
 /* Estimate edge concentration on the dominant axis. A broad ramp may
  * span the full tonal range but has no single steep transition. */
-static int detail(Pixels p,int ratio,int x,int y,u32 a,u32 b,u32 t,u32 d) {
+static int detail(Pixels p,int ratio,int x,int y) {
     u32 c=*p;
     int jump,span;
     if(x>=y) {
+        u32 a=p[-1],b=p[1];
         int l=max2(distance(left(a),right(a)),distance(right(a),left(c)));
         int r=max2(distance(left(b),right(b)),distance(right(c),left(b)));
         jump=max2(max2(l,r),distance(left(c),right(c)));
         span=max2(x,distance(left(p[-2]),right(p[2])));
     } else {
+        u32 t=p[-2*STRIDE],d=p[2*STRIDE];
         int up=mean(p[-STRIDE]),mid=mean(c),down=mean(p[STRIDE]);
         jump=max2(max2(distance(mean(t),up),distance(up,mid)),
                   max2(distance(mid,down),distance(down,mean(d))));
@@ -59,25 +61,68 @@ static int detail(Pixels p,int ratio,int x,int y,u32 a,u32 b,u32 t,u32 d) {
     return jump*32>=span*ratio;
 }
 
-HOT int edge(Pixels p,int floor,int ratio) {
-    u32 a=p[-1],b=p[1],t=p[-2*STRIDE],d=p[2*STRIDE];
-    int x=contrast(a,b),y=contrast(t,d);
+/* Four register arguments on ARM. Only candidates fetch detail samples. */
+HOT int candidate(Pixels p,int x,int floor,int ratio) {
+    u32 t=p[-2*STRIDE],d=p[2*STRIDE];
+    int y=contrast(t,d);
     if(x<floor && y<floor) return 0;
-    return detail(p,ratio,x,y,a,b,t,d);
+    return detail(p,ratio,x,y);
+}
+
+HOT int edge(Pixels p,int floor,int ratio) {
+    u32 a=p[-1],b=p[1];
+    return candidate(p,contrast(a,b),floor,ratio);
+}
+
+HOT int packed_mean(u32 v) {
+    v&=0x00ff00ffu;
+    __asm__("add %0,%0,%0,lsl #16" : "+r"(v));
+    return v>>17;
+}
+
+/* A normal scan advances by two or three source words. Retain one
+ * horizontal mean in a register, within this row and 32-cell span only. */
+static u32 scan_normal(Pixels row,u32 pos,u32 step,u32 count,int floor,int ratio) {
+    u32 hits=0,phase=pos&2047;
+    Pixels p=row+(pos>>11);
+    int a=packed_mean(p[-1]);
+    step-=4096;
+    for(u32 bit=1;count;--count,bit<<=1) {
+        int b=packed_mean(p[1]);
+        int hit=candidate(p,distance(a,b),floor,ratio);
+        phase+=step;
+        if(phase>=2048) {
+            phase-=2048;
+            b=packed_mean(p[2]);
+            if(!hit && p<row+357) hit=candidate(p+1,distance(packed_mean(*p),b),floor,ratio);
+            p++;
+        }
+        if(hit) hits|=bit;
+        p+=2;
+        a=b;
+    }
+    return hits;
 }
 
 /* A source word covers two pixels. Only zoomed rows can reuse a word. */
 static u32 scan_word(Pixels row,u32 pos,u32 step,u32 count,int floor,int ratio) {
     u32 hits=0;
     if(step<2048) {
-        for(u32 i=0;i<count;) {
+        u32 bit=1;
+        while(count) {
             u32 sx=pos>>11;
-            int yes=edge(row+sx,floor,ratio);
+            u32 start=bit;
             do {
-                if(yes) hits|=1u<<i;
-                pos+=step;i++;
-            } while(i<count && pos>>11==sx);
+                pos+=step;bit<<=1;
+            } while(--count && pos>>11==sx);
+            if(edge(row+sx,floor,ratio)) hits|=bit-start;
         }
+    } else if(step<4096 || step>=8192) {
+        /* Neighbouring samples can never be three words apart here. */
+        for(u32 bit=1;count;--count,bit<<=1,pos+=step)
+            if(edge(row+(pos>>11),floor,ratio)) hits|=bit;
+    } else if(step<=6144) {
+        return scan_normal(row,pos,step,count,floor,ratio);
     } else {
         for(u32 i=0;i<count;i++) {
             u32 sx=pos>>11;pos+=step;
@@ -237,7 +282,7 @@ __attribute__((used,noinline)) static void sp_post(u32 fn) {
     sp_cost=cost;sp_frames++;
 #ifdef SP3_FAST
     sp_wait_ms=cost>82?150:cost>60?52:cost>47?24:cost>36?12:cost>26?8:
-        plane==1?(cost<19?24-cost:5):5;
+        plane==1?(cost<15?20-cost:5):5;
 #else
     sp_wait_ms=cost>80?165:cost>55?99:cost>32?66:33;
 #endif
