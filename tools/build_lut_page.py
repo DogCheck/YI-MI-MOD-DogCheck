@@ -1,4 +1,4 @@
-"""Build V57 (TNCS f3), or historical f3/ISP v1/v1.3 variants. SD module only."""
+"""Build V57/V59 (TNCS f3), or historical f3/ISP v1/v1.3 variants. SD module only."""
 import argparse, hashlib, json, os, struct, sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -10,10 +10,12 @@ import f2image, look_data
 ISP_V1='ea24c1f97a845f4d9ab1653b86ba766cec9e4e0c541863928dcf1ebb957d0e6c'
 ISP_V13='00e12a3c58a0fd3708497db86499a96dbffd51315eb3f39bc201015859d8a6e7'
 
-def build_hud_font():
+def build_hud_font(version):
     # Generate the header and the in-module prefix together, outside the source tree.
     import gen_zh_font as font
     source=(Path(b.ROOT)/'src/mta/lut_page.c').read_text(encoding='utf8')
+    if version == 59:
+        source += '半按对焦辅助灯常亮'+(Path(b.ROOT)/'src/mta/ratio_menu.inc').read_text(encoding='utf8')
     font.CODEPOINTS=sorted(set(font.CODEPOINTS) | {ord(c) for c in source+'实时预览' if '\u4e00'<=c<='\u9fff'})
     font.mono=True
     Path(b.OUT).mkdir(parents=True,exist_ok=True)
@@ -55,6 +57,7 @@ class LutPage:
         if sum(bool(x) for x in (isp_image, stock_on_isp, tncs_image))>1:
             raise ValueError('Choose one colour pipeline')
         self.tncs=bool(tncs_image)
+        self.version=None
         image=isp_image or stock_on_isp
         digest=hashlib.sha256(image.read_bytes()).hexdigest() if image else None
         self.main_isp=digest==ISP_V13
@@ -90,13 +93,22 @@ class LutPage:
         if fit['source']!='徕卡M9.cube': raise ValueError('Wrong primary profile')
         if self.tncs:
             import tncs_adapter
-            self.text=tncs_adapter.layout(tncs_image,b.OUT,K.NODES)
+            self.text,self.version=tncs_adapter.layout(tncs_image,b.OUT,K.NODES)
             self.d=bytearray(576)
             self.d[:89]=item('徕卡M9',fit['A'])[:89]
             struct.pack_into('<II',self.d,104,40,0x314c394d)
             self.d[132:572]=name_mask('徕卡M9',2)
             self.calls={k:v for k,v in self.calls.items() if k not in (0x15da570,0x15da5c0)}
             self.entries=tuple(sorted({v[1] for v in self.calls.values()}))
+            if self.version == 59:
+                self.entries+=('card_msg','card_idle','playback_stamp','playback_queue')
+                self.entries+=('ratio_shot','ratio_dev','ratio_enc','ratio_date','ratio_menu_draw')
+                self.calls.update({0x15da718:(0xeb001ae7,'ratio_shot',0xeb),
+                                   0x15da730:(0xeb001e78,'ratio_dev',0xeb),
+                                   0x15da6fc:(0xeb001b41,'ratio_date',0xeb),
+                                   0x15da704:(0xeb001f1b,'ratio_enc',0xeb)})
+                self.calls.update({0x15f0284:(0xeb0000fd,'playback_stamp',0xeb),
+                                   0x15f0034:(0xeba8db14,'playback_queue',0xeb)})
             self.symbols={k:v for k,v in self.symbols.items() if not k.startswith(('lb_', 'lg_', 'le_'))}
             self.symbols['le_old']=0x15da564
         else:
@@ -109,9 +121,11 @@ class LutPage:
         self.d=self.d[:100]+bytes(4)+self.d[104:]
         bridge=['isp1_bound','isp1_prepare','isp1_eq','isp1_request','isp1_tick','isp1_ceq','isp1_roll','isp1_status','isp1_press','isp1_exposure_key']
         bridge.append('tncs_match' if self.tncs else 'isp13_match' if self.main_isp else 'isp1_live_nr')
-        bridge+=['photo_id','recent_key','pending','head','tail']
-        sources=['lut_tncs.c' if self.tncs else 'lut_isp_v1.c','lut_history.c']
-        defines={'LUT_TNCS' if self.tncs else 'LUT_ISP_V1':'1'}
+        sources=['lut_tncs.c' if self.tncs else 'lut_isp_v1.c']
+        if self.version!=59:
+            bridge+=['photo_id','disk_key']
+            sources.append('lut_history.c')
+        defines={'LUT_TNCS':str(self.version)} if self.tncs else {'LUT_ISP_V1':'1'}
         if sync or self.main_isp or self.tncs:
             sources.append('shutter_tables.c')
             bridge+=['shutter_codes','preview_code']
@@ -129,12 +143,38 @@ class LutPage:
         self.isp=b.cc.build([b.ROOT+'src/mta/'+f for f in sources],0x164d980 if sync or self.main_isp or self.tncs else 0x164db80,
             links,ram=0x4164f800,ram_size=0x700,defines=defines,keep=bridge,extra_flags=['-I',b.OUT,'-Xclang','-Oz'])
         if self.isp.base+len(self.isp.data)>0x164f800 or self.isp.bss[0]!=0x4164f800:
-            raise ValueError('ISP code overlaps work RAM')
+            raise ValueError(f'ISP code ends at {self.isp.base+len(self.isp.data):#x}; expected RAM at 0x164f800')
         self.symbols={**self.symbols,**{k:self.isp.sym[k] for k in exports}}
         self.gamma=self.isp.data.ljust(0x164ff00-self.isp.base,b'\0')
         print('TNCS grade:' if self.tncs else 'ISP v1 bridge:',len(self.isp.data),'/',0x164f800-self.isp.base,'bytes; RAM:',self.isp.bss[1],'/ 1792 bytes')
+    @staticmethod
+    def thumb_call(combined,va,expected,dest):
+        off=va-b.PLUS_LOW
+        if struct.unpack_from('<I',combined,off)[0]!=expected:
+            raise ValueError(f'Unexpected v149 Thumb call at {va:x}')
+        disp=dest-((va+4)&~3)
+        if disp&3 or not 0<=disp<0x400000:raise ValueError('Thumb to ARM range')
+        struct.pack_into('<HH',combined,off,0xF000|((disp>>12)&2047),0xE800|((disp>>1)&2046))
+
     def install(self,combined,o,orig):
         if hashlib.sha256(orig).hexdigest()!='99a838893d2635713c2570c36df8e3847f59fbac1080806389069c1becc501da':raise ValueError('Require original v149')
+        if self.version == 59:
+            if struct.unpack_from('<I',combined,0x15f004c-b.PLUS_LOW)[0]!=0x15f0058:
+                raise ValueError('Unexpected v149 playback file job')
+            # v149: storage (0x31) owns format and delete-all. Reset (0x32,
+            # action 0x46) shares the code but must keep the original handler.
+            for action,header in ((0x44,0x31008d),(0x45,0x310075)):
+                entry,=struct.unpack_from('<I',combined,0x160f088+(action-0x40)*4-b.PLUS_LOW)
+                if struct.unpack_from('<I',combined,entry-b.PLUS_LOW)[0]!=header:
+                    raise ValueError('Unexpected v149 card menu entry')
+                off=entry+0x18-b.PLUS_LOW
+                if struct.unpack_from('<I',combined,off)[0]!=0x15ecdf9:
+                    raise ValueError('Unexpected v149 card confirmation handler')
+                struct.pack_into('<I',combined,off,o.sym['card_msg'])
+            self.thumb_call(combined,0x15efda0,0xfd1af000,o.sym['card_idle'])
+            if combined[0x160ed90-b.PLUS_LOW:0x160ed98-b.PLUS_LOW]!=bytes.fromhex('0325040135044200'):
+                raise ValueError('Unexpected aspect menu')
+            self.thumb_call(combined,0x15ed34e,0xfe83f7fc,o.sym['ratio_menu_draw'])
         if self.stall_trial:
             # Exactly the two V33 monitor branches. Keep the progress counters and logs.
             for va,expected in ((0x160990a,0xe0b2),(0x1609a6e,0xd800)):
@@ -164,7 +204,7 @@ class LutPage:
         if self.isp:
             if self.tncs:
                 import tncs_adapter
-                tncs_adapter.retire_legacy(combined,b.PLUS_LOW,self.text)
+                tncs_adapter.retire_legacy(combined,b.PLUS_LOW,self.text,o.base)
             if self.main_isp or self.sync or self.tncs:
                 o.sym['shutter_codes']=self.isp.sym['shutter_codes']
             for name in ('layers','refresh','queued','completed','serial','changed_at','pair'):
@@ -257,11 +297,7 @@ class LutPage:
         combined[off+1:off+4]=bytes((180,32,43))
         # Photo and panel render through the same cached snapshot. Give its
         # dirty test a logical ID, but leave the native film-roll getter alone.
-        va=0x015F970E;off=va-b.PLUS_LOW
-        if struct.unpack_from('<I',combined,off)[0]!=0xE882F7FF:raise ValueError('Unexpected HUD snapshot')
-        disp=o.sym['lut_index']-((va+4)&~3)
-        if disp&3 or not 0<=disp<0x400000:raise ValueError('Thumb to ARM range')
-        struct.pack_into('<HH',combined,off,0xF000|((disp>>12)&2047),0xE800|((disp>>1)&2046))
+        self.thumb_call(combined,0x015F970E,0xE882F7FF,o.sym['lut_index'])
         print('Page 4003:', 'TNCS M9 A' if self.tncs else 'M9 B', '+ 26 optional slots; free bytes before LUT:',hex(0x164D1B0-(o.base+len(o.data))))
 
 def main():
@@ -270,7 +306,7 @@ def main():
     ap.add_argument('--stall-trial',action='store_true',help='opt in to V33 stall behavior (manual recovery may be necessary)')
     ap.add_argument('--fit',type=Path,help='reuse an existing cube2look --front result from this source')
     colour=ap.add_mutually_exclusive_group()
-    colour.add_argument('--tncs-f3',type=Path,help='V57: full TNCS 3.2-f3 image (read-only input)')
+    colour.add_argument('--tncs-f3',type=Path,help='V57/V59: full TNCS 3.2-f3 image (read-only input)')
     colour.add_argument('--isp-f3',type=Path,help='Full 3.2-f3 ISP v1 or v1.3 image; v1.3 selects V54 (no RAM colour restore)')
     ap.add_argument('--isp-sync',action='store_true',help='V53: use with --isp-f3 for live gain snapshots and V52 shutter limits')
     ap.add_argument('--lensless-focus',action='store_true',help='V55: allow AF-S/AF-C selection without a lens on the photo HUD')
@@ -294,8 +330,10 @@ def main():
         (root/'fit').mkdir(parents=True,exist_ok=True)
         (root/'fit'/f'{cube.stem}.json').write_text(json.dumps(fit,indent=2),encoding='utf8')
     b.OUT=str(root/'build')+'/';b.FINAL=str(root/'trial')+'/'
-    build_hud_font()
-    b.main(lut=LutPage(fit,a.fast_peaking,a.stall_trial,a.isp_f3,a.stock_on_isp_f3,a.isp_sync,a.lensless_focus,a.tncs_f3))
+    Path(b.OUT).mkdir(parents=True,exist_ok=True)
+    page=LutPage(fit,a.fast_peaking,a.stall_trial,a.isp_f3,a.stock_on_isp_f3,a.isp_sync,a.lensless_focus,a.tncs_f3)
+    build_hud_font(page.version)
+    b.main(lut=page)
     print('SHA-256',hashlib.sha256((root/'trial/M1PLUS.BIN').read_bytes()).hexdigest())
 
 if __name__=='__main__':main()

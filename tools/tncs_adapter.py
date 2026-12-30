@@ -1,4 +1,4 @@
-"""Generate the V57 LUT grid and boot guard from the verified, packaged MAIN."""
+"""Generate the TNCS LUT grid and boot guard from the verified, packaged MAIN."""
 from bisect import bisect_right
 from pathlib import Path
 import struct
@@ -6,6 +6,8 @@ import struct
 import build_tncs as tn
 
 IMAGE = 'f4a7708480a7a2b5f0385f78373a08b3478bf5c925d6a7fea0a014abe1126c80'
+V59_IMAGE = '834c48f086efb3c7eb9cb5ada38517172db403dfc92a8037ae39d20e73f898eb'
+IMAGES = {57: IMAGE, 59: V59_IMAGE}
 # Cr/Cb angles of red, orange, yellow, green, cyan, blue and magenta.
 CENTRES = (109, 139, 171, 232, 289, 351, 412, 469)
 
@@ -13,7 +15,9 @@ CENTRES = (109, 139, 171, 232, 289, 351, 412, 469)
 def layout(image, output, input_hues):
     import m1codec as mc
     raw = image.read_bytes()
-    tn.require(tn.sha(raw) == IMAGE, 'V57 needs the matching TNCS 3.2-f3 firmware with the author tables')
+    digest = tn.sha(raw)
+    version = next((v for v, sha in IMAGES.items() if digest == sha), None)
+    tn.require(version, 'Expected the full TNCS 3.2-f3 V57 or V59 image')
     fw = mc.Firmware(raw)
     text, ro = (mc.decode(mc.parse(fw.stream(k))[0]) for k in ('text', 'rodata'))
     sites = {va: tn.word(text, va) for va in tn.V57_HOOKS}
@@ -52,10 +56,10 @@ def layout(image, output, input_hues):
         sectors.append((32*s+((angle-CENTRES[s]*65536)*32+width//2)//width) % 224)
     lines += ['};', 'static const u8 sector[24]={'+','.join(map(str, sectors))+'};']
     (Path(output)/'tncs_layout.h').write_text('\n'.join(lines)+'\n', encoding='ascii')
-    return text
+    return text, version
 
 
-def retire_legacy(module, base, text):
+def retire_legacy(module, base, text, extension=0x1632600):
     # Preserve the 11 installer checks and the two displaced instructions.
     # Only CEQ retains a module callback. Gamma and matrix use stock stubs.
     for i in range(11):
@@ -78,4 +82,6 @@ def retire_legacy(module, base, text):
     for a, b in ((0x15da4b4, 0x15da564), (0x15da56c, 0x15da5b4),
                  (0x15da5bc, 0x15da5f4), (0x15da5fc, 0x15da604),
                  (0x160c294, 0x160c3b4), (0x16225dc, 0x16325dc)):
+        b = min(b, extension)
+        tn.require(b >= a, 'Extension overlaps live v149 data')
         module[a-base:b-base] = bytes(b-a)

@@ -64,13 +64,13 @@ SYMS = dict(
 )
 
 KEEP = (
-    "ext_entry ext_begin ext_tick ext_tick_v ext_http_filter ext_web_v ext_pmsg_filter ext_pmsg_v "
+    "ext_entry ext_begin ext_tick ext_tick_v ext_http_filter ext_web_v hdmi_route_v "
     "dev_usb_mode dev_hdmi_live dev_http_request dev_start_usb_nb mta_st mta_start_scan "
     "mta_start_send mta_start_send_dev mta_set_target_file dev_apply_usb_mode "
     "ext_4004_enter ext_4004_draw ext_4004_msg ext_4004_exit usb_sel_v usb_plug_v usb_unplug_v usb_ui_v usb_1d00_v usb_pgsw_v wifi_stop_v dev_wifi_force_stop dev_wifi_sess_guard dev_keep_wifi dev_uvc_ep0_hook dev_uvc_cfgdesc_hook dev_usb_setup_hook dev_uvc_tx_hook mta_stop mta_step mta_tick mta_get_dev_label "
     "mta_log_ptr mta_log_size m1_wifi_install_cpu2_p2p_hook m1_wifi_set_p2p_enable m1_wifi_get_cpu2_p2p_status "
     "m1_ble_scan m1_ble_handshake m1_wifi_start_ap m1_wifi_stop_ap m1_wifi_state "
-    "g_orig_web g_orig_pmsg ext_snd_pcm_buf"
+    "g_orig_web ext_snd_pcm_buf"
 ).split()
 
 
@@ -121,6 +121,13 @@ def main(lut=None):
     orig_main = orig[:orig_adrp_off]
     orig_adrp = orig[orig_adrp_off:]
     assert EXT_BASE == PLUS_LOW + orig_adrp_off, "EXT_BASE must immediately follow orig_main"
+    # V59: reclaim the last two retired v149 DMA tables after the sound
+    # relocation. Keep both the original copy count and the ADRP offset.
+    start = EXT_BASE
+    if getattr(lut,'version',None)==59:
+        start -= 0x4000
+        assert start >= 0x16225dc and not any(orig_main[0x585dc:])
+        orig_main = orig_main[:start-PLUS_LOW]
 
     defines = dict(
         MTA_RAM="%#xu" % MTA_RAM,
@@ -144,7 +151,12 @@ def main(lut=None):
             defines['LUT_ISP_SYNC']='1'
             src.append(ROOT + 'src/mta/isp_sync.c')
         if getattr(lut,'isp',None):
-            defines['LUT_TNCS' if getattr(lut,'tncs',False) else 'LUT_ISP_V1']='1'
+            if getattr(lut,'tncs',False):
+                defines['LUT_TNCS']=str(lut.version)
+                if lut.version==59:
+                    src.extend(ROOT+'src/mta/'+name for name in ('lut_history.c','ratio.c'))
+            else:
+                defines['LUT_ISP_V1']='1'
             defines['ISP_CODE']='%#xu'%lut.isp.base
         else:
             src.append(ROOT + 'src/mta/lut_history.c')
@@ -165,22 +177,21 @@ def main(lut=None):
     end = EXT_BASE + EXT_MAX
     while True:
         o = cc.build(
-            src, EXT_BASE,
+            src, start,
             dict(syms, ext_end=end),
             ram=EXT_BSS, ram_size=EXT_BSS_SZ,
             defines=defines, keep=keep,
             # Pass size optimization through to Clang; Zig 0.13 maps plain -Oz to -Os.
             extra_flags=['-I', OUT, '-fno-inline-functions', '-Xclang', '-Oz'] if lut else [],
         )
-        if end == EXT_BASE + len(o.data):
+        if end == start + len(o.data):
             break
-        end = EXT_BASE + len(o.data)
+        end = start + len(o.data)
 
     ext_bin = o.data
-    assert EXT_BASE + len(ext_bin) <= PLUS_LOW + ADRP_OFF, (
-        f"ext end 0x{EXT_BASE+len(ext_bin):08x} > ADRP start 0x{PLUS_LOW+ADRP_OFF:08x}"
+    assert start + len(ext_bin) <= PLUS_LOW + ADRP_OFF, (
+        f"ext end 0x{start+len(ext_bin):08x} > ADRP start 0x{PLUS_LOW+ADRP_OFF:08x}"
     )
-    assert len(ext_bin) <= EXT_MAX, f"ext {len(ext_bin)} > {EXT_MAX}"
     assert o.bss[1] <= EXT_BSS_SZ, f".bss {o.bss[1]} > {EXT_BSS_SZ}"
     assert (PLUS_LOW + ADRP_OFF + len(orig_adrp)) <= (EXT_BSS & 0x0FFFFFFF), (
         f"ADRP end 0x{PLUS_LOW+ADRP_OFF+len(orig_adrp):08x} overlaps EXT_BSS 0x{EXT_BSS:08x}"
@@ -190,12 +201,12 @@ def main(lut=None):
 
     # Verify entry symbol is right after "3-f3" tag at EXT_BASE
     entry_va = o.sym["ext_entry"]
-    assert entry_va == EXT_BASE + 4, f"ext_entry=0x{entry_va:08x}, expected 0x{EXT_BASE+4:08x}"
+    assert entry_va == start + 4, f"ext_entry=0x{entry_va:08x}, expected 0x{start+4:08x}"
     pre_tag = struct.unpack("<I", ext_bin[0:4])[0]
     assert pre_tag == 0x33662D33, f"first word 0x{pre_tag:08x} != '3-f3'"
 
     # Combine: orig_main + ext_bin + pad_to_ADRP_OFF + untouched orig_adrp
-    pad_len = ADRP_OFF - orig_adrp_off - len(ext_bin)
+    pad_len = ADRP_OFF - len(orig_main) - len(ext_bin)
     assert pad_len >= 0
     combined = bytearray(orig_main) + bytearray(ext_bin) + bytearray(pad_len) + bytearray(orig_adrp)
     while len(combined) & 3:
@@ -246,6 +257,7 @@ def main(lut=None):
 
     if lut is not None:
         lut.install(combined, o, orig)
+        assert combined[start-PLUS_LOW:start-PLUS_LOW+len(ext_bin)] == ext_bin
     total_len = len(combined)
     new_entry = entry_va | 0xC0000000
     struct.pack_into("<I", combined, 0x08, total_len)
@@ -269,7 +281,8 @@ def main(lut=None):
     code = sum(s for _, s in o.code)
     print(f"3.2+ Enhanced M1PLUS.BIN: {total_len} bytes ({total_len/1024:.1f} KB) / PLUSMAX {PLUSMAX} bytes")
     print(f"  orig main  : {len(orig_main)} B (0x{PLUS_LOW:X}..0x{PLUS_LOW+len(orig_main)-1:X})")
-    print(f"  ext code+ro: {len(ext_bin)} B (code {code} B, consts {len(ext_bin)-code} B) / {EXT_MAX} B ({EXT_MAX-len(ext_bin)} B free)")
+    capacity = PLUS_LOW + ADRP_OFF - (entry_va - 4)
+    print(f"  ext code+ro: {len(ext_bin)} B (code {code} B, consts {len(ext_bin)-code} B) / {capacity} B ({capacity-len(ext_bin)} B free)")
     print(f"  ADRP ovl   : {len(orig_adrp)} B at off 0x{ADRP_OFF:X} (VA 0x{PLUS_LOW+ADRP_OFF:X}..0x{PLUS_LOW+ADRP_OFF+len(orig_adrp)-1:X}, hdr[7] updated & sum==0 OK)")
     print(f"  ext .bss   : {o.bss[1]} B / {EXT_BSS_SZ} B (at 0x{EXT_BSS:X})")
     print(f"  MTA RAM    : 0x{MTA_RAM:X}..0x{MTA_RAM+0x8800-1:X} (author .bss at 0x416D3000)")

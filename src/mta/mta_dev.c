@@ -464,7 +464,7 @@ void dev_diag_tick(void) {
     if(!g_extlog_flushing && stamp-trace_ms>=5000u) {
         trace_ms=stamp;
 #ifdef LUT_TNCS
-        dev_log_begin("V57");
+        dev_log_begin("V" TNCS_LABEL);
 #elif defined(LENSLESS_FOCUS)
         dev_log_begin("V55");
 #elif defined(LUT_ISP_MAIN)
@@ -853,19 +853,6 @@ __asm__(
     "  ldr pc, =0x001639F0\n"
     ".ltorg\n"
 );
-
-uint32_t dev_photo_msg_filter(uint32_t id) {
-    if (id == 0x100B0u || id == 0x100B1u || id == 0x100C0u) {
-        uint32_t sup = dev_hdmi_live ? 1u : 0u;
-        dev_log_begin("HDMI");
-        dev_log_str("ev="); dev_log_hex(id);
-        dev_log_str(" live="); dev_log_u32(dev_hdmi_live);
-        dev_log_str(sup ? " SUPPRESS" : " PASS");
-        dev_log_end(1);
-        return sup;
-    }
-    return 0u;
-}
 
 /* ----------------------------------------------------------- HTTP helpers */
 LOG_NOINLINE static void send_text(uint32_t handle, const void *body, uint32_t len, uint32_t type) {

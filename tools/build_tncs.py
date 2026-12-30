@@ -92,6 +92,21 @@ AF_HOOKS = {
 AF_SYMS = dict(select_bank=0x3d8d10, set_bank=0x3dd510, isp_config=0x3d7fa0,
                enter_original=0x3d8dec, return_original=0x3d8e20, words_original=0x3d6ac0,
                nr_original=0x3d6cb8, stock_nr=SYMS['stock_nr'], nr_done=0x3d6cc0)
+V58_IMAGE = '50bc31b65f97447d55ea0dfa0037251434d201d5c5f266f5e9dbc3a2128e29b3'
+V58_AF = 'fcb220d35630124778ec1000d4722c07c99151ce11d3079fea3c9e73f996f2b7'
+UI_START = AF_START + 268
+UI_HOOKS = {
+    0x5a494: (0x5a43c, 0xeb04fa8c, 0xeb, 'ui_screen_wait'),
+}
+UI_SYMS = dict(dis_dsp=0x5118, ena_dsp=0x515c, create_dma=0x19511c,
+               wait_sem=0x198ecc, delete_flag=0x195740)
+V59_UI = 'ae4a8e6b7251fc5806ff1ac254f86f9cc2d85c78ec18042e41c5b413027e40ef'
+AWB_SPEC = 'aa8b5788ec5dd1383be40dd2e28e7dd52d2048d3d79bf890518080e63e3d7a17'
+AWB_START = UI_START + 240
+AWB_HOOKS = {
+    0x7d154: (0x7d110, 0xeb0b612d, 0xeb, 'wb_capture'),
+    0x3ce10c: (0x3ce104, 0xebf7076d, 0xeb, 'wb_solve'),
+}
 
 
 def image_hooks(meta):
@@ -99,7 +114,8 @@ def image_hooks(meta):
         return HOOKS
     if meta.get('af_bytes'):
         require(meta['header'] == AUTHOR, 'AF needs the V57 base')
-        return V57_HOOKS | AF_HOOKS
+        hooks = V57_HOOKS | AF_HOOKS | (UI_HOOKS if meta.get('ui_bytes') else {})
+        return hooks | AWB_HOOKS if meta.get('awb_bytes') else hooks
     return V57_HOOKS if meta['header'] == AUTHOR else F3_HOOKS
 
 
@@ -136,7 +152,8 @@ def compare31(mc, refs, text, hooks=HOOKS):
 
     sites = {a: v[0] for a, v in hooks.items()}
     sites[0x3cdb40] = 0x3cdb38
-    old_bl = {0x3cdb40: 0xeb0162ec, 0x3ce15c: 0xebf6fe7d,
+    old_bl = {0x5a494: 0xeb04fa92, 0x3cdb40: 0xeb0162ec, 0x3ce15c: 0xebf6fe7d,
+              0x7d154: 0xeb0b6127, 0x3ce10c: 0xebf70760,
               0x3d70d4: 0xeb010935, 0x3d704c: 0xeb010946,
               0x3d7928: 0xeb011850, 0x3d7948: 0xeb011b57, 0x3d6ac0: 0xeb01220c}
     for va, prev in sites.items():
@@ -183,6 +200,16 @@ def read_spec(path):
             require(min(row) >= -338 and max(row) <= 974, 'RGB range')
     return dict(d65=d, stda=a, mired=alpha, csat=csat, planck=pl,
                 planes=[[2048]*24, [4096]*24, h, l, c, out_h])
+
+
+def check_awb_spec(path, planck):
+    from pypdf import PdfReader
+    require(sha(path.read_bytes()) == AWB_SPEC, 'Expected the final 3-layer AWB PDF')
+    pdf = PdfReader(path)
+    require(len(pdf.pages) == 8, 'Incomplete AWB PDF')
+    page = re.sub(r'\s+', '', pdf.pages[2].extract_text())
+    samples, = re.findall(r'M1_AWB_PL_BG_LUT_Q10\[19\]=\{([\d,]+)\};', page)
+    require(list(map(int, samples.split(','))) == planck, 'AWB and TNCS tables differ')
 
 
 def dc1_curve():
@@ -294,6 +321,8 @@ def build(args):
     require(not list(out.glob('*.bin')), 'Use a new output directory')
     v57 = args.f3 and args.header is not None
     require(not args.af or v57, 'AF requires --f3 and the author --header')
+    require(not args.ui_sync or args.af, 'UI synchronization requires --af')
+    require(not args.awb_spec or args.ui_sync, 'V59 AWB requires --ui-sync')
     hooks = V57_HOOKS if v57 else F3_HOOKS if args.f3 else HOOKS
     state = F3_STATE if args.f3 else STATE
     orig = (upstream/('work/32plus_orig/firmware.bin' if args.f3 else 'official/firmware_3.2-cn.bin')).read_bytes()
@@ -306,6 +335,8 @@ def build(args):
     fw = mc.Firmware(orig)
     require(all(a == b for _, a, b in fw.check()), 'Stock checksum')
     tables = read_spec(args.spec)
+    if args.awb_spec:
+        check_awb_spec(args.awb_spec, tables['planck'])
     header = args.header
     if args.dogcheck_gamma:
         out.mkdir(exist_ok=True, parents=True)
@@ -338,6 +369,33 @@ def build(args):
         hooks = hooks | AF_HOOKS
         image = 'M1-TNCS-32f3.V58-AF.OFFLINE.bin'
         print('AF bytes:', len(af.data), 'V57 module region:', V57_REGION)
+    if args.ui_sync:
+        require(sha(af.data) == V58_AF and AREA+len(blob) == UI_START, 'V58 AF changed')
+        ui = cc.build([str(ROOT/'src/firmware/tncs_ui_sync.S')], UI_START, UI_SYMS,
+                      keep=sorted({v[3] for v in UI_HOOKS.values()}))
+        require(not ui.bss[1] and 0 < len(ui.data) <= 256, 'UI sync code overflow')
+        (out/'build/ui_sync.lst').write_text(cc.listing(ui), encoding='ascii')
+        symbols.update({k: v for k, v in ui.sym.items() if k.startswith('ui_')})
+        blob += ui.data
+        hooks = hooks | UI_HOOKS
+        image = 'M1-TNCS-32f3.V59-UI.OFFLINE.bin'
+        print('UI sync bytes:', len(ui.data))
+    if args.awb_spec:
+        require(sha(ui.data) == V59_UI and AREA+len(blob) == AWB_START, 'V59 display code changed')
+        wb = cc.build([str(ROOT/'src/firmware/tncs_awb_sync.S')], AWB_START,
+                      dict(state=state, stock_s2=0x355610, stock_stats=SYMS['stock_stats'],
+                           quotient=symbols['quotient'], locus=symbols['locus']),
+                      defines={'TNCS_F3': '1', 'TNCS_AWB59': '1'}, keep=[v[3] for v in AWB_HOOKS.values()])
+        require(not wb.bss[1] and 0 < len(wb.data) <= 0x1000 and AWB_START+len(wb.data) <= END,
+                'AWB code overflow')
+        listing = cc.listing(wb)
+        require(not re.search(r'\b(?:push|pop|sp|r13)\b', listing), 'Unexpected AWB stack use')
+        (out/'build/awb_sync.lst').write_text(listing, encoding='ascii')
+        symbols.update({k: v for k, v in wb.sym.items() if k.startswith('wb_')})
+        blob += wb.data
+        hooks = hooks | AWB_HOOKS
+        image = 'M1-TNCS-32f3.V59.OFFLINE.bin'
+        print('AWB sync bytes:', len(wb.data))
     print('ARM bytes including constants:', len(obj.data), 'Gamma:', sha(table))
     ranges = [(a, 4) for a in hooks] + [(AREA, END-AREA), (state, STATE_SIZE)]
     require(all(level == 'free' for _, _, level, _ in rescue_check.check(ranges)), 'Recovery path overlap')
@@ -364,6 +422,7 @@ def build(args):
             require(sha(st.raw[AREA-st.va:END-st.va]) == '1fa2db4e93039320b3baa7a8696ccbbd1a2dc136d3ac90958b214790bb6308ee',
                     'Unexpected contents in reserved copy')
             packed, report, filler = bulk.fit(st, AREA-st.va, END-st.va, blob)
+            require(not args.ui_sync or not filler, 'Unexpected V59 filler')
         off = mc.STREAMS[seg]['off']
         require(len(packed) == mc.STREAMS[seg]['clen'], 'Stream length changed')
         main.body[off:off+len(packed)] = packed
@@ -379,6 +438,10 @@ def build(args):
                     size=len(blob)+filler, edits=edits, symbols=symbols, packing=report, comparison=compare)
     if args.af:
         manifest.update(af_bytes=len(af.data), af_sha256=sha(af.data))
+    if args.ui_sync:
+        manifest.update(ui_bytes=len(ui.data), ui_sha256=sha(ui.data))
+    if args.awb_spec:
+        manifest.update(awb_bytes=len(wb.data), awb_sha256=sha(wb.data), awb_spec=AWB_SPEC)
     (out/'build/manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     with (out/image).open('xb') as f:
         f.write(raw)
@@ -389,6 +452,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--f3', action='store_true', help='Shared TNCS: V57 with --header, V56 with --dogcheck-gamma')
     parser.add_argument('--af', action='store_true', help='V58 MAIN only: isolate photo AF on V57 f3')
+    parser.add_argument('--ui-sync', action='store_true', help='V59 MAIN only: serialize photo screen DMA first use')
+    parser.add_argument('--awb-spec', type=Path, help='Combined V59: final 3-layer AWB PDF, requires --ui-sync')
     for opt in ('upstream', 'spec', 'refs', 'out'):
         parser.add_argument('--'+opt, type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)

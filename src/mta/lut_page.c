@@ -4,6 +4,9 @@
 #include "mta_dev.h"
 #include "soft_peak.h"
 #include "lut_profile.h"
+#if LUT_TNCS == 59
+#include "ratio.h"
+#endif
 #pragma clang attribute push(__attribute__((noinline)), apply_to=function)
 
 #define PRIMARY 0x0164D1B0u
@@ -29,6 +32,9 @@ _Static_assert(GAMMA+8192==0x0164FF00u, "ADRP boundary");
 static volatile u32 second, loaded;
 volatile u32 dial_selected,drawer,hud_down;
 static volatile u32 painted;
+#if LUT_TNCS == 59
+static volatile u32 painted_auto_iso;
+#endif
 static int press_x,press_y;
 /* One-based edit slots: 1..26 SD, M9, Standard, then v149 in ISP order. */
 enum { SD_SLOTS=26, M9_SLOT=SD_SLOTS+1, STD_SLOT=M9_SLOT+1, GRADE_SLOTS=STD_SLOT+8 };
@@ -444,7 +450,23 @@ static void label(volatile u8 *fb,u32 x,u32 y,u32 i) {
 #define MADE MEM32(0x416d69e0u)
 #define SAVING MEM32(0x416d3d6cu)
 const char lut_index_file[]="\\M1LUT.IDX";
+#if LUT_TNCS == 59
+enum { RECENT=64 };
+#else
+enum { RECENT=8 };
+#endif
+static volatile u32 pending[RECENT][2],head,tail;
 static volatile u32 shot_keys[RECENT],pb_id,pb_key;
+/* Look through flushed entries too. Read the key twice: the producer
+ * invalidates it before reusing a slot. */
+static u32 recent_key(u32 id) {
+    u32 h=head;
+    for(u32 n=0;n<RECENT && h;n++) {
+        u32 i=--h%RECENT,key=pending[i][1];
+        if(pending[i][0]==id && key==pending[i][1]) return key;
+    }
+    return 0;
+}
 void lut_exposure(void) {
     u32 key=MARK;
 #ifdef LUT_GRADE
@@ -459,35 +481,38 @@ static int retry_bank(void) {return !loaded && attempts && attempts<3;}
 int lut_pending(void) {return head!=tail || retry_bank();}
 void lut_flush(void) {
     if(head==tail && retry_bank() && !MOVIE) lut_load_bank();
-    u32 t=tail,n=head-t;
-    if(n>RECENT-t%RECENT) n=RECENT-t%RECENT;
-    if(n && dev_sd_append_log(lut_index_file,(const void *)pending[t%RECENT],8*n)>0) tail=t+n;
+    /* Consume only the snapshot, including both sides of a ring wrap. */
+    u32 t=tail,end=head;
+    while(t!=end) {
+        u32 n=end-t;
+        if(n>RECENT-t%RECENT) n=RECENT-t%RECENT;
+        if(dev_sd_append_log(lut_index_file,(const void *)pending[t%RECENT],8*n)<=0) break;
+        t+=n;tail=t;
+    }
 }
 void lut_closed(u32 ok,u32 jpg) {
+    /* Snapshot the file and exposure before v149 can yield to another shot. */
+    u32 n=SAVING,key=shot_keys[n%RECENT],id=0;
+    if(ok && jpg && key && MADE-n-1<RECENT)
+        id=photo_id((const volatile u8 *)0xc14038d4u,(const volatile u8 *)0xc14093f0u);
+    else key=0;
     ((void (*)(u32,u32))0x15e6f35u)(ok,jpg);
-    if(!ok || !jpg) return;
-    u32 n=SAVING,h=head,key=shot_keys[n%RECENT];
-    if(!key || MADE-n-1>=RECENT || h-tail>=RECENT) return;
-    u32 id=photo_id((const volatile u8 *)0xc14038d4u,(const volatile u8 *)0xc14093f0u);
+    u32 h=head;
+    if(!key || h-tail>=RECENT) return;
     pending[h%RECENT][1]=0;
     pending[h%RECENT][0]=id;
     pending[h%RECENT][1]=key;
     head=h+1;
 }
-extern s32 file_seek(u32 *,u32,u32 *);
-__attribute__((used)) static u32 lut_read(u32 mode,const u8 *path) {
+__attribute__((used)) static u32 lut_read(u32 mode,const u8 *path,u32 bytes) {
+#if LUT_TNCS == 59
+    extern u32 playback_native(u32,u32);
+    if(mode!=40) return playback_native(mode,bytes);
+#else
     if(mode!=40) return ((u32 (*)(u32))0x15e0e70u)(mode);
-    u32 id=photo_id(path+6,path+15),f[4]={0},buf[32],res[2],key=recent_key(id);
-    if(!key && !file_open(f,lut_index_file,0)) {
-        u32 end=file_size(f)&~7u;
-        while(end && end<=131072 && !key) {
-            u32 len=end>sizeof(buf)?sizeof(buf):end;
-            end-=len;f[1]=end;f[2]=0;
-            if(file_seek(f,0,res) || file_read(f,buf,len) || f[3]!=len) break;
-            for(int i=len/4-2;i>=0;i-=2) if(buf[i]==id) {key=buf[i+1];break;}
-        }
-        file_close(f);
-    }
+#endif
+    u32 id=photo_id(path+6,path+15),key=recent_key(id);
+    if(!key) key=disk_key(id,lut_index_file);
     pb_id=id;pb_key=key;
     return 9;
 }
@@ -495,7 +520,17 @@ static u32 pb_slot(void) {
     u32 slot=custom_slot(pb_key?pb_key:recent_key(pb_id));
     return slot?slot-1:99;
 }
-__asm__(".text\n.balign 4\n.global lut_read_v\nlut_read_v:\n mov r1,r6\n b lut_read\n");
+__asm__(".text\n.balign 4\n.global lut_read_v\nlut_read_v:\n mov r1,r6\n ldr r2,[sp,#0x24]\n b lut_read\n");
+#if LUT_TNCS == 59
+/* v149 shifts the stamp by five. Its index occupies bits 9..24, leaving
+ * 25..29 for the resolved slot. A late JPEG close or bank load repaints. */
+u32 playback_stamp(void) {
+    u32 mode=((u32 (*)(void))0x15f0680u)();
+    if(mode!=9) return mode;
+    u32 slot=pb_slot();
+    return slot==99?9:9|((slot+1)<<20);
+}
+#endif
 u32 playback_lut_label(void) {
     u32 n=((u32 (*)(void))0x15f0680u)();
     if(n!=9) return n;
@@ -696,7 +731,26 @@ static void focus_step(u32 delta) {
         if(can_change(prop,value)) {apply_setting(prop,value);return;}
     }
 }
+#if LUT_TNCS == 59
+int ratio_select(u32 i) {
+    static const u8 code[]={0,2,1,3};
+    if(i>=ratio_count() || get_prop(8) || !strip_ok() || MEM32(0xC14098A0u) || MEM32(0xC15147C8u)-1u<3)return 0;
+    u32 prop=i<4?code[i]:0;
+    if(get_prop(3)!=prop) {
+        if(!can_change(3,prop) || (pending_until && (s32)(pending_until-now_ms())>0))return 0;
+        apply_setting(3,prop);
+    }
+    ratio_choice=i<4?0:i;revision++;return 1;
+}
+#endif
 static void photo_step(u32 f,u32 delta) {
+#if LUT_TNCS == 59
+    if(f==RATIO) {
+        u32 n=ratio_count(),i=ratio_active();
+        for(u32 j=1;j<n;j++)if(ratio_select((i+(delta==1?j:n-j))%n))break;
+        return;
+    }
+#endif
     /* Property, count, then only codes present on the camera's pages. */
     static const u8 values[][11]={{3,4,0,2,1,3},{2,6,0,2,3,5,6,7},{8,3,0,1,2},
         {14,4,0,1,2,3},{0x66,9,0,4,5,6,7,8,9,10,11}};
@@ -941,6 +995,9 @@ static void bars(volatile u8 *p,u32 active,u32 meter_ev) {
     osd_fill_rows(p,720,60,0x18);
     /* v149 also dirties the area above the text when leaving review. */
     osd_fill_rows(p+400*720,720,80,0x18);
+#if LUT_TNCS == 59
+    ratio_mask(p);
+#endif
     if(active && active<=FOCUS) highlight(p,active);
     rect(p,7,5,64,50,0xde);
     char letter[]={"APASMPSC"[mode&7],0};
@@ -963,6 +1020,14 @@ static void bars(volatile u8 *p,u32 active,u32 meter_ev) {
     if(flash==2) for(int j=0;j<32;j++) rect(p,cx-17+j,13+j,3,2,0xde);
     if(active==VIDEO && pending_video) v=pending_video-1;
     top_text(VIDEO,2,"MP4");top_text(VIDEO,32,v<12?video[v]:"-");
+#if LUT_TNCS == 59
+    u32 aspect=ratio_active();
+    if(aspect>=4) {
+        char name[12];ratio_text(name,aspect);
+        extern void ratio_small(volatile u8 *,const char *);
+        ratio_small(p,name);
+    } else
+#endif
     top_text(RATIO,2,ratio[get_prop(3)&3]);
     top_text(SIZE,32,sizes[get_prop(2)&7]);
     top_text(FORMAT,17,fmt==1?"RAW":fmt==2?"R+J":"JPG");
@@ -983,7 +1048,12 @@ static void bars(volatile u8 *p,u32 active,u32 meter_ev) {
     bottom_text(332,"EV",374);
     ev_text(meter_ev);
     bottom_text(467,"ISO",520);
-    number(iso?522:517,iso && iso<=9?100u<<(iso-1):HUD_AUTO_ISO,621,iso==0);
+    u32 reading=iso && iso<=9?100u<<(iso-1):HUD_AUTO_ISO;
+#if LUT_TNCS == 59
+    /* Compare the exact reading we paint, even if AE changes mid-draw. */
+    painted_auto_iso=iso?~0u:reading;
+#endif
+    number(iso?522:517,reading,621,iso==0);
     u32 left=MEM32(0xC1424AFCu);
     if(MEM8(0xC09B7EEAu) && left<=999999u)
         number(708-16*(1+(left>=10)+(left>=100)+(left>=1000)),left>9999?9999:left,719,0);
@@ -1001,6 +1071,11 @@ static u32 hud_state(void) {
 __attribute__((used)) static u32 hud_changed(void) {
     u32 state=hud_state();
     if(!state) {painted=0;return 0;}
+#if LUT_TNCS == 59
+    /* At a steady shutter and aperture only Auto ISO may have changed. */
+    u32 shown=painted_auto_iso;
+    if(shown!=~0u && shown!=HUD_AUTO_ISO) return 1;
+#endif
     /* Capture review can clear layer 1 without changing the photo snapshot.
        Check the solid corner of the mode badge before skipping the commit. */
     u32 d=drawer;

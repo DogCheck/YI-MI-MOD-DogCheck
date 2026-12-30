@@ -93,7 +93,11 @@ def check_image(mc, orig, raw, old, new, meta, curve):
         _, word, opcode, name = hooks[va]
         assert tn.word(text, va) == before == word and after >> 24 == opcode
         target = va + 8 + 4*(after & 0xffffff)
-        if va in tn.AF_HOOKS:
+        if va in tn.AWB_HOOKS:
+            assert tn.AWB_START <= target == meta['symbols'][name] < tn.AWB_START+meta['awb_bytes']
+        elif va in tn.UI_HOOKS:
+            assert tn.UI_START <= target == meta['symbols'][name] < tn.UI_START+meta['ui_bytes']
+        elif va in tn.AF_HOOKS:
             assert tn.AF_START <= target == meta['symbols'][name] < tn.AF_START+meta['af_bytes']
         else:
             assert tn.AREA <= target == meta['symbols'][name] < tn.AREA+meta['code'] <= tn.DMA
@@ -108,10 +112,25 @@ def check_image(mc, orig, raw, old, new, meta, curve):
     end = table+4096
     if meta.get('af_bytes'):
         assert f3 and end == tn.AF_START-0x43f800 and tn.sha(ro[start:end]) == tn.V57_REGION
-        assert 0 < meta['af_bytes'] <= 0x400 and end+meta['af_bytes'] == start+meta['size']
+        assert 0 < meta['af_bytes'] <= 0x400
         af = new[0x43f800][end:end+meta['af_bytes']]
         assert tn.sha(af) == meta['af_sha256']
         ro[end:end+len(af)] = af
+        end += len(af)
+        if meta.get('ui_bytes'):
+            assert end == tn.UI_START-0x43f800 and tn.sha(af) == tn.V58_AF
+            ui = new[0x43f800][end:end+meta['ui_bytes']]
+            assert 0 < len(ui) == meta['ui_bytes'] <= 256 and tn.sha(ui) == meta['ui_sha256']
+            ro[end:end+len(ui)] = ui
+            end += len(ui)
+        if meta.get('awb_bytes'):
+            assert end == tn.AWB_START-0x43f800 and meta['ui_sha256'] == tn.V59_UI
+            assert meta['awb_spec'] == tn.AWB_SPEC
+            wb = new[0x43f800][end:end+meta['awb_bytes']]
+            assert 0 < len(wb) == meta['awb_bytes'] <= 4096 and tn.sha(wb) == meta['awb_sha256']
+            ro[end:end+len(wb)] = wb
+            end += len(wb)
+        assert end == start+meta['size']
     else:
         # bulk.fit may append filler after the DMA table, never before it.
         ro[end:start+meta['size']] = new[0x43f800][end:start+meta['size']]
@@ -230,13 +249,15 @@ def check_isp(f, hw, cam, ref, spec, curve, f3=False):
     return non_portrait, count
 
 
-def awb_model(grid, width, pl, prev=None):
-    """Independent integer reference for section 8 of the supplied PDF."""
+def awb_model(grid, width, pl, prev=None, *, v59=False):
+    """TNCS section 8, with the final three-layer AWB section 4 for V59."""
     def locus(rg):
         i, frac = divmod(rg-352, 32)
         return (pl[i]*(32-frac)+pl[i+1]*frac)//32
 
     height = len(grid)//width
+    if v59 and not (4 <= width <= 16 and 4 <= height <= 16 and width*height == len(grid)):
+        return None
     peak = max((g for r, g, b in grid if g < 3600), default=0)
     if peak < 80:
         return None
@@ -264,6 +285,8 @@ def awb_model(grid, width, pl, prev=None):
         weight = conf*light*(5+min(15, grad*16//g))//64
         if row or col:
             weight = max(1, weight//2)
+        elif v59:
+            weight = max(1, weight)
         valid += 1
         total += weight
         red += weight*rg
@@ -273,12 +296,17 @@ def awb_model(grid, width, pl, prev=None):
     if valid < 4 or total < 16:
         return None
     rg = red//total
-    duv = (blue//total)*256//locus(rg)
+    bg = blue//total
     lo, hi = (230 if core*8 < total and valid < 12 else 195), 271
-    if rg > 558:
+    if v59:
+        bg = max(locus(rg)*lo//256, min(locus(rg)*hi//256, bg))
+    duv = bg*256//locus(rg)
+    warm = rg > 558
+    if warm:
         rg = 558+(rg-558)*3//4
         lo, hi = 241, 266
-    bg = locus(rg)*max(lo, min(hi, duv))//256
+    if not v59 or warm:
+        bg = locus(rg)*max(lo, min(hi, duv))//256
     value = tuple(max(450, min(2200, 524288//v)) for v in (rg, bg))
     if prev is None:
         return value
@@ -497,12 +525,20 @@ def camera_drill(image, meta, segments, spec, card, module=None):
     reader = cardread.ExFatReader if card == 'exfat' else cardread.Fat32Reader
     tasks, shots, events = set(), [], {}
     grid = b''
+    sync = bool(meta.get('awb_bytes'))
+    stats_site = 0x3ce10c if sync else 0x3ce110
 
     def observe(m):
         pc = m.r[15]
-        if pc == 0x3ce110:
-            assert m.r[0] == GRID and [m.r32(GRID+i) for i in (12, 16, 20)] == [256, 16, 16]
+        if pc == stats_site:
+            assert m.r[4 if sync else 0] == GRID and [m.r32(GRID+i) for i in (12, 16, 20)] == [256, 16, 16]
+            if sync:
+                events['snap'] = m.r32(state+108)
+                events['elapsed'] = (m.r32(0xc144eee0)-m.r32(state+116)) & 0xffffffff
+                assert m.r32(m.r[5]+0x54) == mode and m.r32(m.r[5]+0x130) == wb
             m.write_bytes(GRID+40, grid)
+        elif pc == 0x426718 and m.r[14] == 0x3cdb44:
+            events['writer'] = tuple(m.r[:4])
         elif pc == 0x3ce15c:
             assert m.r[2] == 16
             events['stock'] = tuple(m.r32(m.r[1]+i) for i in range(0, 16, 4))
@@ -514,11 +550,14 @@ def camera_drill(image, meta, segments, spec, card, module=None):
             events['mat'] = struct.unpack('<18i', m.read_bytes(m.r[0], 72))
         elif pc in sites:
             tasks.add(m.r32(m.r32(camera.CUR)+0x14))
+            if sync and pc in producers:
+                events.setdefault('producers', []).append(producers[pc])
 
     f3 = meta['base'] == tn.F3
     state = meta['symbols']['state']
     sites = {meta['symbols'][name] for _, _, _, name in tn.image_hooks(meta).values()}
-    for pc in (*sites, 0x3ce110, 0x3ce15c, 0x3cdb40, 0x3d751c, 0x41c980):
+    producers = {meta['symbols'][k]: k for k in ('wb_capture', 'wb_solve', 'awb_solve')} if sync else {}
+    for pc in (*sites, stats_site, 0x3ce15c, 0x3cdb40, 0x426718, 0x3d751c, 0x41c980):
         assert pc not in c.code_hooks
         c.code_hooks[pc] = observe
     c.boot()
@@ -535,7 +574,18 @@ def camera_drill(image, meta, segments, spec, card, module=None):
              (PORTRAIT, 1, (512, 1024, 467)), (0, 0, (512, 1024, 467))]
     if f3:
         cases.append((1, 0, (512, 1024, 467)))
-    for mode, wb, sample in cases:
+    cases = [(*row, None) for row in cases]
+    if sync:
+        # The RTOS has no sensor model. Supply conflicting statistics and
+        # independently chosen live registers BEFORE GUI shutter dispatch.
+        cases += [(0, 0, (704, 1024, 300), (410, 620)),
+                  (0, 0, (0, 0, 0), (415, 627)),
+                  (PORTRAIT, 0, (512, 1024, 467), (404, 641)),
+                  (PORTRAIT, 0, (704, 1024, 300), (541, 501)),
+                  (PORTRAIT, 1, (704, 1024, 300), (403, 655)),
+                  (1, 0, (704, 1024, 300), (410, 620)),
+                  (0, 0, (512, 1024, 340), (256, 256))]
+    for mode, wb, sample, live in cases:
         target = mode == PORTRAIT or (f3 and mode == 0)
         events.clear()
         grid = grid_bytes([sample]*256)
@@ -548,6 +598,9 @@ def camera_drill(image, meta, segments, spec, card, module=None):
         c.w8(0xc14011ab, int(bool(wb)))
         c.gui(0x7d09c, c.block(0, 0, 0))
         c.run(700)
+        if live:
+            c.w32(0x30210730, live[0] | 512 << 16)
+            c.w32(0x30210734, 512 | live[1] << 16)
         c.gui(0x7d14c, c.block(0, 0, 0, 0))
         c.after(150, lambda m: m.gui(0x7d198, m.block(0, 0, 0, 0)))
         c.run(8200)
@@ -568,15 +621,24 @@ def camera_drill(image, meta, segments, spec, card, module=None):
         assert events['ctx'][:2] == (mode, wb), events
         gain = events['ctx'][2]
         want = events['stock']
+        use_live = live and live != (256, 256) and target and not wb
+        if sync:
+            assert events['producers'] == ['wb_capture', 'wb_solve'], events
+            assert events['snap'] == (live[0] << 16 | live[1] if use_live else 0), events
+            assert not c.r32(state+108) and not c.r32(state+8) and not c.r32(state)
+            assert not use_live or events['elapsed'] <= 3
+            # The drill spaces shots more than 8 seconds apart, unlike bursts.
+            prev = None
         if target and wb == 0:
-            prev = awb_model([sample]*256, 16, spec['planck'], prev)
+            prev = (tuple(2*x for x in live) if use_live else
+                    awb_model([sample]*256, 16, spec['planck'], prev, v59=sync))
             codes = wb_codes(prev, meta['base'] == tn.F3 and meta['header'] == tn.AUTHOR)
             want = (codes[0], *want[1:3], codes[1])
             assert events['mat'] == expected_matrix(spec, gain, *codes), events
         else:
             prev = None
             assert not c.r32(state+4)
-        assert events['hw'] == want, (want, events)
+        assert events['hw'] == events['writer'] == want, (want, events)
         assert neutral == (256, want[0], 512, 512, 256, want[3]), (neutral, want)
         assert a[1::2] == d[1::2] == (10000,)*9
         if target:
@@ -589,6 +651,9 @@ def camera_drill(image, meta, segments, spec, card, module=None):
         assert black == (level, 1)*4 and not c.r32(state+104)
         shots.append(dict(mode=mode, wb=wb, rgb=sample, gains=want, dng_neutral=neutral, black=level,
                           jpg=after[jpg]['size'], dng=after[dng]['size']))
+        if sync:
+            shots[-1].update(live_input=live, source='live' if use_live else 'grid' if target and not wb else 'stock',
+                             age_seconds=events['elapsed'] if use_live else None, writer=events['writer'])
         print('[PASS]', card, shots[-1], flush=True)
     stacks = c.stacks()
     spare = {hex(t): stacks[t][1]-stacks[t][0] for t in tasks}
@@ -610,6 +675,7 @@ def main():
     ap.add_argument('--from-dc1', type=Path, help='Also test updates from the stock-based DC1 image')
     ap.add_argument('--from-v56', type=Path, help='Test upgrade and rollback from the paired V56 f3 image')
     ap.add_argument('--from-v57', type=Path, help='Test upgrade and rollback from the paired V57 f3 image')
+    ap.add_argument('--from-v58', type=Path, help='Test upgrade and rollback from the V58 AF image')
     args = ap.parse_args()
     if not __debug__:
         raise ValueError('Assertions required')
@@ -671,6 +737,10 @@ def main():
             prior = args.from_v57.read_bytes()
             assert v57 and meta['af_bytes'] and tn.sha(prior) == tncs_adapter.IMAGE
             full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V57 f3 TNCS')
+        if args.from_v58:
+            prior = args.from_v58.read_bytes()
+            assert v57 and meta['ui_bytes'] and tn.sha(prior) == tn.V58_IMAGE
+            full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V58 f3 TNCS AF')
         if args.from_dc1:
             dc = args.from_dc1.read_bytes()
             assert f3 and tn.sha(dc) == 'fd457a009d392de8b0f243a9e7bc8e0362428042d582a652a59cd9078cd71fcd'

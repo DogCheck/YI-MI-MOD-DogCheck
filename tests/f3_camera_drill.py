@@ -82,7 +82,8 @@ def run(image, manifest, segs, card, module, expected, shots, change_gain=False)
     if change_gain:
         assert sample and not module
         extra.append(0x3e0fac)
-    for pc in (*points, *extra, 0x91b95c, 0xc1632604):
+    entry=int.from_bytes(module[16:20],'little') if module else 0xc1632604
+    for pc in (*points, *extra, 0x91b95c, entry):
         assert pc not in c.code_hooks
         c.code_hooks[pc] = hit
     c.boot()
@@ -91,7 +92,7 @@ def run(image, manifest, segs, card, module, expected, shots, change_gain=False)
     c.card_in()
     c.liveview()
     c.run(900)
-    assert counts[0x91b95c] == 1 and counts[0xc1632604] == int(expected), counts
+    assert counts[0x91b95c] == 1 and counts[entry] == int(expected), counts
     assert c.r32(0xc14c21e0) == int(expected)
     assert c.r32(0x262d4) == (0xeb0b7cd0 if expected else 0xeb23d561)
     for _ in range(shots):
@@ -121,7 +122,7 @@ def run(image, manifest, segs, card, module, expected, shots, change_gain=False)
     spare = {hex(t): stacks[t][1]-stacks[t][0] for t in tasks}
     assert spare and min(spare.values()) > 0, spare
     assert c.read_bytes(build.AREA, manifest['size']) == segs[0x43f800][build.AREA-0x43f800:][:manifest['size']]
-    return dict(card=card, module_entry=counts[0xc1632604], switches=c.switches, shots=len(pictures),
+    return dict(card=card, module_entry=counts[entry], switches=c.switches, shots=len(pictures),
                 calls={name: counts[k] for k, name in points.items()}, stack_bytes_left=spare,
                 live_snapshots=frames)
 

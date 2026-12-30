@@ -19,9 +19,9 @@ extern const struct word preview_code[12];
 #ifdef SHUTTER_12500
 static u32 install_branch(const struct word *code, u32 n, u32 dst, u32 op);
 extern void still_limits_v(void);
-/* 367738: the still builder has computed its Tv range (r11..r9) and
- * is loading the optional minimum speed in us. Only narrow the local
- * range, never write the setting. IP is scratch; 36773C replaces NZCV. */
+/* 367738: the still builder has computed Tv (r11..r9) and Sv (r10..r8)
+ * ranges and is loading the optional minimum speed in us. Adjust only
+ * this program, not user settings. IP is scratch; 36773C replaces NZCV. */
 __asm__(
     ".text\n.balign 4\n.global still_limits_v\nstill_limits_v:\n"
     "  ldr r0,[r7,#0xec]\n"
@@ -41,9 +41,37 @@ __asm__(
     "  ldrshls r11,[r6]\n"
     "  movls r9,r11\n"
     "  bx lr\n"
+    "1:\n"
+#if LUT_TNCS == 59
+    /* 367F3C stores the focal-length based Tv knee (10/s), not a hard
+     * floor. Without lens data a zero knee defers ISO gain to ~60 s.
+     * Only supply a missing knee on ordinary still Auto ISO curves. */
+    "  ldr ip,[r6,#0x48]\n"
+    /* The ordinary AUTO table now accepts explicit caps through ISO 25600.
+     * Retain its original 3200 default when Sv has no configured ceiling. */
+    "  cmp ip,#102\n"
+    "  bne 3f\n"
+    "  cmp r8,#13312\n"
+    "  movhi r8,#10240\n"
+    "3:\n"
+    "  sub ip,ip,#101\n"
+    "  cmp ip,#1\n"
+    "  bhi 2f\n"
+    "  ldr ip,[r7,#0x10]\n"
+    "  cmp ip,#0\n"
+    "  ldreq ip,[r7,#0x44]\n"
+    "  cmpeq ip,#0\n"
+    "  ldreq ip,[r6,#0x2c]\n"
+    "  cmpeq ip,#0\n"
+    "  ldreq ip,[r6,#8]\n"
+    "  tsteq ip,#2\n"
+    "  moveq ip,#600\n"
+    "  streq ip,[r6,#0x2c]\n"
+    "2:\n"
+#endif
     /* Automatic Tv: a nonzero floor must not exceed the flash ceiling.
      * Use the same flash-active flag as 368948, including auto flash. */
-    "1: ldr ip,[r6,#8]\n"
+    "  ldr ip,[r6,#8]\n"
     "  tst ip,#2\n"
     "  bxeq lr\n"
     "  cmp r0,#0\n"
@@ -107,6 +135,9 @@ void shutter_install(void)
         {0x12D030,0xE3500029},{0x12D034,0xC3A00029},
         {0x15D1D0,0xE350002E},{0x15D1D4,0xC3A0102E},
         {0x368468,7133},{0x367C78,0xE59FC7E8},
+#if LUT_TNCS == 59
+        {0x367F3C,0xE584002C},{0x864590,0x28001400},
+#endif
         {0x367854,0xE1C6B6BC},{0x367858,0xE1C696BE},{0x367738,0xE59700EC},
 #endif
     }, extended[]={
@@ -115,6 +146,9 @@ void shutter_install(void)
         /* Still P/A (101) and ordinary AUTO (102): Tv max Q10=13936 (80 us).
          * Preserve slow limits, special scenes and the separate monitor table. */
         {0x86424C,0x3670E85F},{0x86458C,0x3670E85F},
+#if LUT_TNCS == 59
+        {0x864590,0x34001400}, /* AUTO: same Sv range as P/A, capped by 36768C */
+#endif
         {0x861D28,125000},{0x134748,124991},
         /* Flash dial index 59 -> property 71 -> 80 us. Keep the same
          * value when enabling flash after setting the shutter. Flash AE
@@ -155,7 +189,7 @@ static int still_meter(u32 program, u32 preview)
 {
     /* GUI dial P/A/S/M = 1/2/3/4; the AE task uses M/P/A/S = 1/2/3/4.
      * Only the normal monitor may keep its target through the first half press. */
-    u32 dial=program==1 ? 4 : program-1;
+    u32 dial=program==5 ? 0 : program==1 ? 4 : program-1;
     u32 key=MEM32(0xC15147C8u);
     return PAGE_NOW == PHOTO_PAGE && !MOVIE && MEM32(0xC09C3038u) == dial &&
            MEM32(0xC14696E0u) == program && !MEM8(AE_STATE+0xE6u) &&
@@ -243,6 +277,30 @@ extern void preview_v(void);
 volatile u32 preview_ready, preview_on, preview_frames;
 volatile s32 preview_delta;
 volatile u8 manual_meter;
+#if LUT_TNCS == 59
+static volatile u32 manual_lens_sample;
+static int manual_lens(void) {
+    u32 lens=MEM32(0xc14ac70cu);
+    return !MEM8(0xc09b7eebu) && !MEM32(0xc15147b0u) && lens!=3 && lens!=5 &&
+           MEM32(0xc147000cu)==1 && !MEM32(0xc1401124u) && MEM32(0xc15147c8u)-1u>=3;
+}
+u32 hud_auto_iso(void) {
+    u32 v=manual_lens_sample;
+    return v && (v>>16)==MEM32(0xc09c3038u) && manual_lens() ? v&65535 : NATIVE_AUTO_ISO;
+}
+/* The idle no-contact monitor can leave the previous ISO in the GUI.
+ * Evaluate the still curve into a private row, never the exposure job. */
+static void sample_iso(s32 bv) {
+    struct ae_row row={0};
+    ((void (*)(s32,const volatile struct ae_row *,struct ae_row *,s32))0x3693b0u)(bv,CAPTURE_LINE,&row,-32768);
+    if(row.sv<5120 || row.sv>13312) return;
+    u32 iso=((u32 (*)(s32))0x366950u)(row.sv);
+    const u32 (*steps)[2]=(const u32 (*)[2])0x864aa4u;
+    for(int i=0;i<25;i++) if(iso>=steps[i][0]) {
+        manual_lens_sample=(MEM32(0xc09c3038u)<<16)|steps[i][1];return;
+    }
+}
+#endif
 
 /* Sv = 5 + log2(ISO/100). Normalize in Q15, then take ten binary
  * fractional bits. The squared mantissa fits in u32; no floating point. */
@@ -268,8 +326,13 @@ static s32 preview_target(s32 target, u32 input, u32 state, const u32 *frame, s3
     u32 snap=MEM32(input+0x78);
     if (MEM32(input+0x74) || snap!=(u32)frame+128 || MEM32(snap+0x10)) goto unavailable;
     u32 program=MEM32(snap+0x1C), iso=MEM32(snap+0x44);
-    if (program!=1 && !preview_on) goto unavailable;
-    if (program-1u>3u || !still_meter(program,1) || HDR || iso!=MEM32(0xC1401124) ||
+    int estimate=0;
+#if LUT_TNCS == 59
+    estimate=!iso && manual_lens() && (program!=5 || MEM32(snap+0x20)==0x7f);
+#endif
+    if (program!=1 && !preview_on && !estimate) goto unavailable;
+    if (program-1u>3u && !(program==5 && estimate)) goto unavailable;
+    if (!still_meter(program,1) || HDR || iso!=MEM32(0xC1401124) ||
         iso!=MEM32(0xC1469708)) goto unavailable;
 
     /* 3698F4 compresses only monitor compensation above +1 EV to 75%.
@@ -316,6 +379,11 @@ static s32 preview_target(s32 target, u32 input, u32 state, const u32 *frame, s3
         if (iso==3 && MEM16(0xC1470B24u)==6144) sv=6144;
         if (first!=sv || last!=sv) goto unavailable;
     }
+#if LUT_TNCS == 59
+    if(estimate) sample_iso(wanted>high?high:wanted<low?low:wanted);
+    else manual_lens_sample=0;
+    if(program==5 || (!preview_on && program!=1)) {manual_meter=0;return target;}
+#endif
     if (program==1) {
         /* The monitor target already includes compensation. Read the signed
          * scene Bv from this sensor frame, before compensation or clipping. */
@@ -354,6 +422,9 @@ static s32 preview_target(s32 target, u32 input, u32 state, const u32 *frame, s3
     if (error<=-56 && error> -152 && delta>=-4096+(152+error)) return current+152;
     return wanted;
 unavailable:
+#if LUT_TNCS == 59
+    manual_lens_sample=0;
+#endif
     manual_meter=0;
     return target;
 }

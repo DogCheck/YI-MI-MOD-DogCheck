@@ -34,9 +34,6 @@ uint32_t dev_uvc_is_nonblock(void);
 /* Apply dev_usb_mode to firmware's official USB mode selector byte 0xC1401178 */
 void dev_apply_usb_mode(void);
 
-/* Called from pages.c photo_msg() when HAVE_MTA is enabled. */
-uint32_t dev_photo_msg_filter(uint32_t id);
-
 /* Called from serve.c request() when HAVE_MTA is enabled.
  * Handles /log, /extlog, /status, /mta, /uvc, /usb, /hdmi, and /up (checksum-verified M1PLUS.BIN OTA).
  * Returns 1 if handled, 0 to fall through. */

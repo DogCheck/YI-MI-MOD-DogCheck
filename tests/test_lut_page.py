@@ -34,6 +34,8 @@ class Page(unittest.TestCase):
             cls.firmware_segments=[(k,addr,parts.get(addr,data)) for k,addr,data in T.FW.segs]
 
     def service(self,u,pc,size,_):
+        if pc==S['file_open'] and bytes(u.mem_read(self.reg(1),13))==b'\\M1RATIO.BIN\0':
+            return self.ret(0xffffffff)
         if pc==S['file_close'] and hasattr(self,'append_events'):
             self.append_events.append((pc,self.word(self.reg(0))))
             return self.ret(getattr(self,'close_rc',0))
@@ -150,7 +152,7 @@ class Page(unittest.TestCase):
         self.assertEqual(self.call(0x15e0f80,0x69,4),0x28)
         self.assertEqual(self.live_profile(),0x164d1b0)
         status=T.SoftPeak.status(self,'/lut')
-        self.assertEqual(status['hud'],57 if T.TNCS else 45 if 'isp1_bound' in S else 52 if 'stock_isp_resume' in S else 46)
+        self.assertEqual(status['hud'],T.TNCS_VERSION if T.TNCS else 45 if 'isp1_bound' in S else 52 if 'stock_isp_resume' in S else 46)
         if 'stock_isp_resume' in S:
             self.assertEqual((status['baseIsp'],status['isp']),(0,0))
             for state in (1,2,0):
@@ -1273,7 +1275,7 @@ class Page(unittest.TestCase):
             self.u.hook_add(UC_HOOK_CODE,lambda *a:self.ret(1),begin=pc,end=pc)
         for e in (0x400d0,0x400d1):self.hud_msg(e,544,25)
         self.assertEqual(self.val('dial_selected'),11)
-        self.assertEqual(T.SoftPeak.status(self,'/lut')['hud'],57 if T.TNCS else 55)
+        self.assertEqual(T.SoftPeak.status(self,'/lut')['hud'],T.TNCS_VERSION if T.TNCS else 55)
         rows={}
         def step(delta,mode):
             self.hud_msg(0x200c1,delta=delta)
@@ -1460,6 +1462,49 @@ class Page(unittest.TestCase):
         preview=OUT/'preview';preview.mkdir(exist_ok=True)
         Image.fromarray(T.palette()[np.vstack(rows)]).save(preview/'m_meter.png')
 
+    @unittest.skipUnless('painted_auto_iso' in S,'TNCS V59')
+    def test_auto_iso_live(self):
+        import test_ae_preview as ae
+        self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['sp_on'],0)
+        self.freeze_photo_snapshot()
+        self.props[5]=0
+        a=ae.TestPreview();a.u=self.u;a.sym=S
+        a.put(ae.STATE+0xc4,3224)
+        a.put(ae.SETTINGS+0x2c,2)
+        a.put(0xc146f5d4,ae.SP+0x3900)  # AE diagnostics buffer
+        labels=[]
+        def output(u,pc,size,_):
+            if self.reg(0)==517:
+                labels.append(bytes(u.mem_read(self.reg(2),7)).split(b'\0')[0])
+        self.u.hook_add(UC_HOOK_CODE,output,begin=S['hud_text'],end=S['hud_text'])
+        def repeat(label):
+            labels.clear();self.put(T.MASK,0)
+            self.call(0x15f9034,T.REPEAT,0)
+            self.assertEqual(self.word(T.MASK),int(label is not None))
+            self.assertEqual(labels,[] if label is None else [label])
+        def meter(bv):
+            a.capture_controls(bv*ae.Q)
+            # Stock gain -> ISO display table -> native photo properties.
+            self.u.reg_write(UC_ARM_REG_R0+4,0xc1469694)
+            self.u.reg_write(T.UC_ARM_REG_SP,ae.SP-0x600)
+            a.run_arm(0x35b774,0x35b784)
+            a.run_arm(0x91b04,0x91b60)
+            return a.word(ae.HUD_AUTO_ISO)
+        for dial in (0,1,2,3,4):
+            for step,code in enumerate(ae.CODES[2:]):
+                a.put(ae.SETTINGS+0xf0,code)
+                a.native_programs(dial,0)
+                self.assertEqual(meter(10),200)
+                if not dial and not step:repeat(b'A200')
+                cap=400<<step
+                self.assertEqual(meter(-8),cap)
+                repeat(f'A{cap}'.encode());repeat(None)
+                self.assertEqual(meter(10),200)
+                repeat(b'A200')
+        self.props[5]=2;self.put(T.MASK,1);self.call(S['lut_hud'])
+        self.assertEqual(self.val('painted_auto_iso'),0xffffffff)
+        self.put(ae.HUD_AUTO_ISO,800);repeat(None)
+
     def test_photo_controls(self):
         self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
         self.props.update({2:2,3:0,8:0})
@@ -1475,6 +1520,19 @@ class Page(unittest.TestCase):
         self.props[8]=1
         for e in (0x400d0,0x400d1):self.hud_msg(e,420,15)
         self.hud_msg(0x200c1,delta=1);self.assertEqual(self.props[3],0)
+
+    def test_ratio_dial(self):
+        if 'ratio_choice' not in S:self.skipTest('V59 only')
+        self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
+        self.props.update({2:2,3:0,8:0})
+        self.put(S['ratio_choice'],4)
+        for e in (0x400d0,0x400d1):self.hud_msg(e,420,15)
+        for i in (5,6,7,8,9,0):
+            self.hud_msg(0x200c1,delta=1)
+            self.assertEqual(self.val('ratio_choice'),i)
+            self.assertEqual(self.props[3],0)
+        self.hud_msg(0x200c1,delta=-1)
+        self.assertEqual(self.val('ratio_choice'),9)
 
     def test_flash_video(self):
         self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)

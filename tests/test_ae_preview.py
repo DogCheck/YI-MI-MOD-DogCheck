@@ -40,8 +40,8 @@ class TestPreview(unittest.TestCase):
         raw = Path(os.environ['M1_ISP_IMAGE']).read_bytes()
         expected = F3 if 'stock_isp_match' in cls.sym else ISP_V13 if 'isp13_match' in cls.sym else ISP_V1
         if 'tncs_match' in cls.sym:
-            from tncs_adapter import IMAGE
-            expected = IMAGE
+            from tncs_adapter import IMAGES
+            expected = IMAGES[59 if 'assist_keys' in cls.sym else 57]
         if hashlib.sha256(raw).hexdigest() != expected:
             raise ValueError('Wrong colour pipeline for this M1PLUS build')
         fw = mc.Firmware(raw)
@@ -75,7 +75,7 @@ class TestPreview(unittest.TestCase):
     def install(self):
         self.init_hooks()
         for addr in (0x861CFC,0x861D04,0x861D0C,0x86424C,0x86458C,0x861D28,
-                     0x52A728,0x52A72C,0x52A730,0x12D6E8,*FLASH_SITES):
+                     0x52A728,0x52A72C,0x52A730,0x12D6E8,0x864590,*FLASH_SITES):
             self.put(addr,self.word(ALIAS+addr))
         insn = self.word(ALIAS+SITE)
         self.put(SITE,insn)
@@ -440,6 +440,66 @@ class TestPreview(unittest.TestCase):
         self.call(0x35B8E4)
         return tuple(self.word(0xC1469694+i) for i in (0x130,0x144,0x14C))
 
+    def test_manual_lens_monitor(self):
+        if 'hud_auto_iso' not in self.sym:self.skipTest('V59 R2')
+        self.install()
+        self.put(SETTINGS+0x2c,2);self.put(SETTINGS+0xf0,36)
+        self.put(HUD_AUTO_ISO,200)
+        self.put(MODE+4,0x7f)  # 36E910 copies the ordinary AUTO scene into the snapshot
+        for dial in (1,2,3,4,0):
+            self.native_programs(dial,0,9,1)
+            for enabled in (1,0):
+                self.put(self.sym['preview_on'],enabled)
+                for bv in (-10,12):
+                    with self.subTest(dial=dial,bv=bv,enabled=enabled):
+                        self.start(bv*Q);self.apply()
+                        self.assertEqual(self.word(HUD_AUTO_ISO),200)
+                        self.assertEqual(self.call(self.sym['hud_auto_iso']),25600 if bv<0 else 200)
+                        self.put(KEY,1);self.assertEqual(self.call(self.sym['hud_auto_iso']),200);self.put(KEY,0)
+                        self.put(0xc14ac70c,3);self.assertEqual(self.call(self.sym['hud_auto_iso']),200);self.put(0xc14ac70c,0)
+
+    def test_auto_iso_without_focal_length(self):
+        if 'assist_keys' not in self.sym:self.skipTest('TNCS V59')
+        self.install()
+        self.put(SETTINGS+0x2c,2)  # no flash
+        knee=SP+0x1040+0x2c
+        def measure(scene):
+            us=self.capture_controls(scene*Q)[0]
+            # The gain applied to the sensor is not the nominal ISO.
+            return us,self.call(0x366950,self.half(CAPTURE+6))
+        for dial in (0,1,2):
+            for step,code in enumerate(CODES[2:]):
+                with self.subTest(dial=dial,code=code):
+                    cap=400<<step
+                    self.put(SETTINGS+0xf0,code)
+                    self.native_programs(dial,0)
+                    self.assertEqual(self.word(knee),600)
+                    self.assertEqual(self.word(SP+0x1200+0x2c),0)  # monitor unchanged
+                    self.assertEqual(measure(10)[1],200)
+                    self.assertTrue(200<measure(0)[1]<=cap)
+                    dark,iso=measure(-6)
+                    darker,last=measure(-10)
+                    self.assertEqual((iso,last),(cap,cap))
+                    self.assertGreater(darker,dark)  # still permits slow exposures
+                    self.assertEqual(self.word(SETTINGS+0xec),0)
+        self.put(SETTINGS+0xf0,0)
+        self.native_programs(0,0)
+        self.assertEqual(measure(-6)[1],3200)
+        self.put(SETTINGS+0xf0,0x50024)  # ISO 400 minimum, 25600 maximum
+        self.native_programs(2,0)
+        self.assertEqual((measure(10)[1],measure(-6)[1]),(400,25600))
+        self.put(SETTINGS+0xf0,36)
+        for dial,iso in ((1,6),(2,6),(3,0),(4,0)):
+            self.native_programs(dial,iso)
+            self.assertEqual(self.word(knee),0)
+            self.assertEqual(measure(-6)[1],800 if iso else 25600)
+        self.put(0xc14ac70c,3)
+        for focal in (0,50):
+            self.u.mem_write(0xc14ac788+0x3a,struct.pack('<H',focal))
+            self.native_programs(2,0)
+            self.assertEqual(self.word(knee),1000 if focal else 600)
+            self.assertEqual(measure(-6)[1],25600)
+
     def test_auto_fast_limit(self):
         if 'still_limits_v' not in self.sym:self.skipTest('V49 and later')
         self.install()
@@ -457,7 +517,9 @@ class TestPreview(unittest.TestCase):
     def test_mismatched_auto_table_leaves_shutters_intact(self):
         if 'still_limits_v' not in self.sym:self.skipTest('V49 and later')
         sites=(0x52A728,0x52A72C,0x52A730,0x86424C,0x86458C,0x861D28,0x134748,0x12D6E8,*FLASH_SITES)
-        for bad in (0x864588,0x367854,0x367858,*FLASH_SITES):
+        additional=(0x367f3c,0x864590) if 'assist_keys' in self.sym else ()
+        sites+=(0x864590,)
+        for bad in (0x864588,0x367854,0x367858,*FLASH_SITES,*additional):
             old=self.word(ALIAS+bad)
             self.put(ALIAS+bad,old^1)
             before=[self.word(ALIAS+addr) for addr in sites]

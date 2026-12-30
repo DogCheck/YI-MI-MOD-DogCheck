@@ -4,6 +4,13 @@
 
 **[我们做了什么](docs/PROJECT_HISTORY.md) · [拍摄与调色操作](docs/FEATURES.md) · [外置 LUT 格式](docs/LUT_FORMAT.md) · [历次成品发布](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases)**
 
+## V59 TNCS + V59 R2 模块（离线测试版）
+
+本次发布修改源码、测试和模拟截图，不含可直接刷入的镜像或 SD 模块。参见 [第三方内容说明](LICENSES.md)。V42 是旧版 ISP，不能混用。
+
+- [V59 主固件](docs/TNCS_V59.md)：保留 V58 自动对焦横纹修复，同步取景与拍照白平衡，修复模拟器可复现的一种照片页首次绘制卡死。尚不能确认所有实机卡死均已解决。
+- [V59 R2 模块](docs/V59_R2.md)：新增半按辅助灯开关、六种画幅及自定义键盘，调整 HDMI 取景、无触点镜头 Auto ISO、储存卡长按确认和回放 LUT 名称。已有 TNCS V59 主固件无需因 R2 重刷。
+
 ## V58 AF：半按快门横纹修复
 
 本次公开的是 **V58 主固件的修改源码、构建方法和离线验证记录**。V58 修正照片自动对焦时临时切换取景增益的方式，保留 V57 的 TNCS 色彩和白平衡。**配套模块仍为 V57**，没有单独的 V58 `M1PLUS.BIN`，原有 `M1LUT.BIN` 也不需要重做。

@@ -410,7 +410,7 @@ void isp1_status(size_t *p,void (*text)(size_t *,const char *),void (*num)(size_
                  const volatile u32 *(*source)(void)) {
     int bound=isp1_bound();
 #ifdef LUT_TNCS
-    text(p,",\"hud\":57,\"pipeline\":\"TNCS-57\",\"isp\":");num(p,bound);
+    text(p,",\"hud\":" TNCS_LABEL ",\"pipeline\":\"TNCS-" TNCS_LABEL "\",\"isp\":");num(p,bound);
 #elif defined(LENSLESS_FOCUS)
     text(p,",\"hud\":55,\"isp\":");num(p,bound);
 #elif defined(LUT_ISP_MAIN)

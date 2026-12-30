@@ -75,16 +75,19 @@ class AF:
 
 
 def compare(prior, new, meta):
-    # No change to any decoded byte outside the four branches and AF code.
+    # Only AF and explicitly declared later MAIN additions may differ from V57.
     assert meta['base'] == tn.F3 and meta['header'] == tn.AUTHOR
     assert set(prior) == set(new)
+    hooks = {a: entry for a, entry in tn.image_hooks(meta).items() if a not in tn.V57_HOOKS}
     for base, data in prior.items():
         want = bytearray(data)
         if base == 0x2000:
-            for va, (_, old, op, name) in tn.AF_HOOKS.items():
+            for va, (_, old, op, name) in hooks.items():
                 assert tn.word(data, va) == old
                 dest = meta['symbols'][name]
-                assert tn.AF_START <= dest < tn.AF_START+meta['af_bytes'] and not dest % 4
+                start, size = (tn.AF_START, meta['af_bytes']) if va in tn.AF_HOOKS else (
+                    (tn.UI_START, meta['ui_bytes']) if va in tn.UI_HOOKS else (tn.AWB_START, meta['awb_bytes']))
+                assert start <= dest < start+size and not dest % 4
                 struct.pack_into('<I', want, va-base, op << 24 | ((dest-va-8) >> 2))
         elif base == 0x43f800:
             start = tn.AF_START-base
@@ -92,8 +95,18 @@ def compare(prior, new, meta):
             af = new[base][start:start+meta['af_bytes']]
             assert 0 < len(af) == meta['af_bytes'] <= 1024 and tn.sha(af) == meta['af_sha256']
             want[start:start+len(af)] = af
+            if meta.get('ui_bytes'):
+                assert tn.sha(af) == tn.V58_AF
+                for label, va in (('ui', tn.UI_START), ('awb', tn.AWB_START)):
+                    n = meta.get(label+'_bytes', 0)
+                    if n:
+                        start = va-base
+                        payload = new[base][start:start+n]
+                        assert len(payload) == n <= (256 if label == 'ui' else 4096)
+                        assert tn.sha(payload) == meta[label+'_sha256']
+                        want[start:start+n] = payload
         assert want == new[base], hex(base)
-    print('[PASS] V57 MAIN delta:', len(tn.AF_HOOKS), 'branches and', meta['af_bytes'], 'AF bytes')
+    print('[PASS] V57 MAIN delta:', len(hooks), 'branches and', meta['af_bytes'], 'AF bytes')
 
 
 def arm(stock, old, new, sym):

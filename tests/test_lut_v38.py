@@ -461,7 +461,8 @@ def drill(image, module, bank, clean=None):
     tncs='tncs_match' in sym
     if tncs:
         import tncs_adapter as adapter
-        assert c.sha==adapter.IMAGE and c.r32(NR_SITE)==0x1b1535c9
+        expected=adapter.IMAGES[59 if 'assist_keys' in sym else 57]
+        assert c.sha==expected and c.r32(NR_SITE)==0x1b1535c9
         # Camera.liveview() supplies IRQs but omits the display task's full
         # monitor setup. V56 deliberately never loads gamma on a dial edit.
         ctx=c.block(*([0]*96))
@@ -746,7 +747,7 @@ def drill(image, module, bank, clean=None):
     assert not reader.problems and not c.errors
     # Supply the browser's directory and filename. Let v149 open the JPEG,
     # identify mode 40 and seek the SD index with the RAM history cleared.
-    c.write_bytes(sym['pending'],bytes(64))
+    c.w32(sym['head'],0);c.w32(sym['tail'],0)
     def browser(m):
         m.write_bytes(m.r[0],path.rsplit('/',1)[1].encode()+b'\0')
         m.r[0]=0
@@ -762,7 +763,12 @@ def drill(image, module, bank, clean=None):
         assert struct.unpack_from('<I',records,8*(slot-1))[0]==photo,(path,hex(photo),records.hex())
         c.write_bytes(0xc14038d4,directory.encode())
         c.w32(sym['pb_key'],0)
-        c.call_gui(0x15f0058,c.block(slot))
+        if 'playback_fetch' in sym:
+            token=slot | (2<<16)
+            c.w32(0xc144b938,slot-1);c.w32(0xc144b93c,2);c.w32(0x416d6bc0,token)
+            c.call_gui(sym['playback_fetch'],c.block(token))
+            assert c.r32(0x416d6bbc)==token
+        else:c.call_gui(0x15f0058,c.block(slot))
         got=(c.r32(0x416d6bc8),c.r32(sym['pb_id']),c.r32(sym['pb_key']),c.call_gui(sym['pb_slot']))
         assert got==(9,photo,key^(slot-1),slot) and not c.errors,(path,got,records.hex(),c.errors)
     if tncs or 'isp13_match' in sym:

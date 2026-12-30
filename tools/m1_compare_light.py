@@ -9,8 +9,8 @@ from PIL import Image
 def compare(status, filename):
     if not isinstance(status, dict) or status.get('isp') != 1 or not (
             status.get('hud') in (40,41,42,43,44,45,53) or
-            (status.get('hud'), status.get('pipeline')) in ((56, 'TNCS-DC1'), (57, 'TNCS-57'))):
-        raise ValueError('Expected a V40-V45, V53, V56 or V57 /lut response')
+            (status.get('hud'), status.get('pipeline')) in ((56, 'TNCS-DC1'), (57, 'TNCS-57'), (59, 'TNCS-59'))):
+        raise ValueError('Expected a V40-V45, V53, V56, V57 or V59 /lut response')
     pre, shot = status.get('pre'), status.get('shot')
     for values in (pre, shot):
         if not isinstance(values, list) or len(values) != 8 or not all(

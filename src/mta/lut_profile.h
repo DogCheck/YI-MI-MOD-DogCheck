@@ -12,17 +12,21 @@ extern const struct profile std_record;
 enum { COLORS=7, ALL_SAT=3*COLORS, MIX=ALL_SAT+1, TUNES=MIX+1 };
 typedef signed char Grade[TUNES];
 
-enum { RECENT=8 };
-extern volatile u32 pending[RECENT][2],head,tail;
 u32 photo_id(const volatile u8 *dir,const volatile u8 *name);
-u32 recent_key(u32 id);
+u32 disk_key(u32 id,const char *index);
 
 extern volatile u32 preview_ready,preview_on,preview_frames;
 extern volatile s32 preview_delta;
 /* One aligned byte shared by AE and the photo HUD. Zero = no reading,
  * 1..31 = -5..+5 EV in third stops, 16 = balanced. */
 extern volatile u8 manual_meter;
-#define HUD_AUTO_ISO MEM32(0xC150F9F0u)
+#define NATIVE_AUTO_ISO MEM32(0xC150F9F0u)
+#if LUT_TNCS == 59
+u32 hud_auto_iso(void);
+#define HUD_AUTO_ISO hud_auto_iso()
+#else
+#define HUD_AUTO_ISO NATIVE_AUTO_ISO
+#endif
 
 #ifdef LUT_STOCK_RESTORE
 enum { STOCK_READY=0, STOCK_WAIT=1, STOCK_FAILED=2 };
@@ -54,6 +58,9 @@ void isp1_status(size_t *,void (*)(size_t *,const char *),void (*)(size_t *,u32)
 int isp1_prepare(const struct profile *,const signed char *,const volatile u32 *,int);
 void isp1_tick(const volatile u32 *(*)(void)),isp1_request(u32);
 #ifdef LUT_TNCS
+#define TNCS_STRING(v) #v
+#define TNCS_EXPAND(v) TNCS_STRING(v)
+#define TNCS_LABEL TNCS_EXPAND(LUT_TNCS)
 int tncs_match(void);
 #elif defined(LUT_ISP_MAIN)
 int isp13_match(void);

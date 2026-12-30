@@ -1,4 +1,4 @@
-"""Check the packaged TNCS f3 MAIN and V57 with ARM and in-memory RTOS cameras.
+"""Check the packaged TNCS f3 MAIN and module with ARM and in-memory RTOS cameras.
 
 Run in the upstream simulator tree. No device or physical SD card is accessed.
 """
@@ -31,7 +31,9 @@ def check_pair(out, segments, module, sym):
     old = {'isp13_match', 'isp1_live_nr', 'lut_mat_v', 'lut_gamma_v', 'isp_sync',
            'lut_live', 'stock_isp_match', 'stock_isp_resume', 'lut_aux'}
     assert not old.intersection(sym), old.intersection(sym)
-    for lo, hi in [(0x160c294, 0x160c3b4), (0x16225dc, 0x16325dc)]:
+    entry = struct.unpack_from('<I',data,16)[0]
+    assert entry in (0xc162e604,0xc1632604) and entry == sym['ext_entry'] | 0xc0000000
+    for lo, hi in [(0x160c294, 0x160c3b4), (0x16225dc, min(sym['ext_entry']-4,0x16325dc))]:
         assert not any(data[lo-hw.BASE:hi-hw.BASE])
     for i in range(8):
         off = 0x160c3b4-hw.BASE+112*i
@@ -61,6 +63,7 @@ def check_pair(out, segments, module, sym):
 
 def boots(image, module, sym, old, plain, prior, prior_module):
     import camera
+    label='V59' if 'assist_keys' in sym else 'V57'
     data = module.read_bytes()
     bad = bytearray(data)
     bad[hw.PRIMARY-hw.BASE] ^= 1
@@ -71,16 +74,16 @@ def boots(image, module, sym, old, plain, prior, prior_module):
               ('absent', image, None, 'exfat', (1, 0, 0)),
               ('damaged', image, bytes(bad), 'exfat', (1, 0, 0)),
               ('V55 on TNCS', image, old.read_bytes(), 'exfat', (1, 1, 0)),
-              ('V57 on original f3', ORIG/'firmware.bin', data, 'exfat', (1, 1, 0)) ]
+              (f'{label} on original f3', ORIG/'firmware.bin', data, 'exfat', (1, 1, 0)) ]
     if prior and prior_module:
         assert tn.sha(prior.read_bytes()) == tn.V56_IMAGE
         v56 = prior_module.read_bytes()
         assert tn.sha(v56) == '96b7abf9c349efd0a2a76671099ee2bd55094c0f75252583025149b4f11d9c0e'
-        cases += [('V57 on V56 MAIN', prior, data, 'exfat', (1, 1, 0)),
-                  ('V56 on V57 MAIN', image, v56, 'exfat', (1, 1, 0))]
+        cases += [(f'{label} on V56 MAIN', prior, data, 'exfat', (1, 1, 0)),
+                  (f'V56 on {label} MAIN', image, v56, 'exfat', (1, 1, 0))]
     if plain:
         assert tn.sha(plain.read_bytes()) == 'fd457a009d392de8b0f243a9e7bc8e0362428042d582a652a59cd9078cd71fcd'
-        cases.append(('V57 on DC1 without loader', plain, data, 'exfat', (0, 0, 0)))
+        cases.append((f'{label} on DC1 without loader', plain, data, 'exfat', (0, 0, 0)))
     rows = {}
     for name, fw, payload, card, want in cases:
         c = camera.Camera(file=str(fw), card=card, verbose=False)
@@ -88,7 +91,7 @@ def boots(image, module, sym, old, plain, prior, prior_module):
             v.virtual_module(c, payload)
         # The f3 loader can report success even when the module declined
         # installation. Observe v149 and the actual HUD tick branch too.
-        sites = (0x91b95c, 0xc1632604, 0xc15da024)
+        sites = (0x91b95c, struct.unpack_from('<I',payload,16)[0] if payload else 0xc1632604, 0xc15da024)
         hits = []
         for pc in sites:
             assert pc not in c.code_hooks
@@ -153,6 +156,115 @@ def tncs_grade(segments, module, sym, bank):
                        transitions=110, interruptions=6)
 
 
+def settings_drill(image, module, sym):
+    """Run the v149 background poll and the real settings callbacks together."""
+    import camera
+    import test_isp_half as h
+
+    class BeforeCommit(Exception):
+        pass
+
+    def stop(m):
+        assert m.r32(0x416d6bcc) == m.r32(0x416d6b18) == action
+        raise BeforeCommit(m.ms(), m.r32(0x416d6b10))
+
+    def unexpected(m):
+        raise AssertionError(f'unexpected storage operation at {m.r[15]:#x}')
+
+    def start():
+        c = camera.Camera(file=str(image), card='exfat', verbose=False)
+        v.virtual_module(c, module.read_bytes())
+        c.code_hooks[0x15ecebc] = stop
+        for pc in (0x15edcd0, 0x15edd0c, 0x14e7d4, 0x15ede8, 0x43a40, 0x7781c, 0x15dd90, 0x15eddac):
+            c.code_hooks[pc] = unexpected
+        h.start_monitor(c, 0)
+        c.skip(0xf479c, 'settings flash', ret=1)
+        c.skip(0x2866c, 'UI acknowledgement', ret=0)
+        c.call_gui(0x15960c)
+        c.call_gui(0x15d950)
+        c.w32(0xc09bc0dc, 0xc09b8088)
+        c.w32(0xc09c306c, 1)
+        c.w32(0xc09c3038, 1)
+        c.w8(0xc09b7eeb, 0)
+        c.w8(0xc151477d, 0)
+        c.w32(0xc15147b0, 0)
+        c.call_gui(0x15b748)
+        assert c.ready and not c.errors and c.r32(sym['preview_ready']) == 1
+        return c
+
+    c = start()
+    c.w8(0xc140111d, 2)
+    c.w8(0xc14011c6, 1)
+    c.w32(0xc1401124, 0)
+    cfg = c.alloc(0x400)
+    program, line, shot = c.alloc(0xc0), c.alloc(0x800), c.alloc(64)
+    caps = {}
+    for index, code in enumerate((36, 31, 9, 8, 7, 6, 5), 1):
+        c.call_gui(0x15db34, 0x21, index, 0)
+        c.run(200)
+        assert c.call_gui(0x9c0a0) == code
+        c.call_gui(0x36eee8, cfg)
+        assert c.r32(cfg+0x44) == 0 and c.r32(cfg+0xf0) == code
+        # Use a private copy of the still curve so live metering keeps running.
+        assert c.call_gui(0x367e78, cfg, program, 1) == 0
+        assert c.r32(program+0x2c) == 600
+        assert c.call_gui(0x368c54, program, line) == 0
+        cap = 25600 >> (index-1)
+        readings = []
+        for bv in (10, -3, -10, 10):
+            c.call_gui(0x3693b0, bv*1024, line, shot, -32768)
+            readings.append(c.call_gui(0x366950, c.r32(shot+4) >> 16))
+        assert readings[0] == readings[-1] == 200 and 200 < readings[1] <= cap
+        assert readings[2] == cap, (cap, readings)
+        caps[cap] = dict(code=code, readings=readings)
+    assert not c.errors, c.errors
+    print('[PASS] Auto ISO menu to AE settings:', caps)
+
+    holds = {}
+    for name, action, header in (('format', 0x44, 0x31008d), ('delete_all', 0x45, 0x310075)):
+        c = start()
+        c.w32(0xc09bc0dc, 0xc09b89b4)
+        c.call_gui(0x14b544)
+        assert c.r32(c.r32(0x160f088 + (action-0x40)*4)) == header
+        # Enter the selected card dialog via the Thumb settings dispatcher.
+        c.call_gui(c.block(0xe51ff004, 0x15edac5), 5, action)
+        c.run(500)
+        assert c.r32(0x416d6bcc) == c.r32(0x416d6b18) == action
+        if name == 'delete_all':
+            c.w32(0x416d5b88, 2)
+            c.w32(0x416d5b8c, 1)
+        else:
+            assert not c.r32(0x416d5b88)
+        c.w32(0xc1469c4c, 400 << 16)
+        c.w32(0xc1469c50, 254)
+        c.w32(0xc1469c58, 1 << 16)
+        event = 0x400d0
+        touch = c.block(1, 400 | 254 << 16, 0xffffffff, 0xffffffff, 0, 0)
+        msg = c.block(0, 0, event, c.block(event, touch))
+        # A busy GUI can pause between ticks. Measure the native accumulated
+        # time after each increment, not just the elapsed wall clock.
+        samples, polls = [0], []
+        c.code_hooks[0x15ece5e] = lambda m: samples.append(m.r32(0x416d6b10))
+        c.code_hooks[sym['card_idle']] = lambda m: polls.append(m.ms())
+        started = c.ms()
+        try:
+            c.call_gui(0x15f51f4, 0xc09bbf58, msg)
+            c.run(2000)
+        except BeforeCommit as exc:
+            now, progress = exc.args
+            elapsed = now-started
+            assert polls and 1024 <= elapsed <= 2000, (polls, elapsed)
+            assert all(0 < b-a <= 60 for a, b in zip(samples, samples[1:])), samples
+            assert samples[-2] < 1024 <= samples[-1] == progress, samples
+            assert not c.errors, c.errors
+            holds[name] = dict(action=hex(action), header=hex(header), elapsed_ms=round(elapsed, 2), progress_ms=progress,
+                               ticks=len(samples)-1, background_polls=len(polls))
+        else:
+            raise AssertionError(f'{name}: hold never reached confirmation')
+    print('[PASS] Card confirmations stopped before commit:', holds)
+    return dict(auto_iso=caps, scene_bv=[10, -3, -10, 10], stopped_before_commit=holds)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('image', 'out', 'bank', 'v55', 'spec'):
@@ -160,7 +272,7 @@ def main():
     parser.add_argument('--dc1', type=Path)
     parser.add_argument('--prior', type=Path)
     parser.add_argument('--prior-module', type=Path)
-    parts = ('arm', 'boot', 'fat32', 'exfat', 'grade')
+    parts = ('arm', 'boot', 'fat32', 'exfat', 'grade', 'settings')
     parser.add_argument('--part', choices=('all', *parts), default='all')
     args = parser.parse_args()
     if not __debug__:
@@ -169,7 +281,10 @@ def main():
     module = args.out/'build/M1PLUS.BIN'
     sym = json.loads(module.with_name('symbols.json').read_bytes())
     meta = json.loads((image.parent/'build/manifest.json').read_bytes())
-    assert tn.sha(image.read_bytes()) == meta['sha256'] == adapter.IMAGE
+    version = 59 if 'assist_keys' in sym else 57
+    if version < 59 and args.part == 'settings':
+        parser.error('--part settings requires TNCS V59')
+    assert tn.sha(image.read_bytes()) == meta['sha256'] == adapter.IMAGES[version]
     bank = args.bank.read_bytes()
     assert len(bank) == 368 and pack([bank[16:]]) == bank
     segments = isp.decode(mc, image.read_bytes())
@@ -184,6 +299,10 @@ def main():
             result = t.camera_drill(image, meta, segments, tn.read_spec(args.spec), part, module)
         elif part == 'boot':
             result = boots(image, module, sym, args.v55, args.dc1, args.prior, args.prior_module)
+        elif part == 'settings':
+            if version < 59:
+                continue
+            result = settings_drill(image, module, sym)
         elif part == 'grade':
             v.drill(image, module, bank, clean_map)
             result = dict(grade=grade_summary, drill='RTOS exFAT LUT/HSL/photo/review regression passed')
@@ -194,7 +313,7 @@ def main():
                       firmware=meta['sha256'], module=tn.sha(module.read_bytes()), bank=tn.sha(bank),
                       part=part, checks=checks, result=result)
         (args.out/f'pair_{part}.json').write_text(json.dumps(report, indent=2)+'\n', encoding='utf8')
-        print('[PASS] V57', part)
+        print(f'[PASS] V{version}', part)
 
 
 if __name__ == '__main__':

@@ -1,25 +1,11 @@
 /* R/G and B/G in Q10, Duv in Q8, solver and IIR history in Q9. No task stack.
  * Only a matching destination may consume a pending result. Never spin if
  * another task is in the solver or fall back to an old pair on a bad frame. */
+#ifndef TNCS_AWB59
 .global awb_zero_begin, awb_solve, awb_output, awb_zero_end
-.macro automatic tmp, fallback
-#ifdef TNCS_F3
-    ldr \tmp, =0xc14696e0
-    ldr \tmp, [\tmp]
-    cmp \tmp, #5
-    beq \fallback
-#endif
-    ldr \tmp, =0xc1469728
-    ldr \tmp, [\tmp]
-    tncs_mode \tmp
-    ldreq \tmp, =0xc1469720
-    ldreq \tmp, [\tmp]
-    cmpeq \tmp, #0
-    bne \fallback
-.endm
-
 awb_zero_begin:
 awb_solve:
+#endif
     ldr r2, =state
     mov r3, #1
     swp ip, r3, [r2]
@@ -28,19 +14,31 @@ awb_solve:
     add r3, r2, #SAVED
     stmia r3, {r0,r1,r4-r11,lr}
     mov r11, r2
+#ifdef TNCS_AWB59
+    wb_choose
+#else
     mov r3, #0
     str r3, [r11,#DEST]
     str r3, [r11,#SHOT_PAIR]
     automatic r3, reject
+#endif
     ldr r3, =0xc14b0424
     cmp r0, r3
     bne reject
     ldr r7, [r0,#16]
     ldr r8, [r0,#20]
+#ifdef TNCS_AWB59
+    /* 3.2 has room for only 256 cells before its next stats field. */
+    sub r1, r7, #4
+    sub r2, r8, #4
+    cmp r1, #12
+    cmpls r2, #12
+#else
     sub r1, r7, #1
     sub r2, r8, #1
     cmp r1, #15
     cmpls r2, #15
+#endif
     bhi reject
     mul r1, r7, r8
     ldr r2, [r0,#12]
@@ -194,9 +192,15 @@ weight:
     cmpne r5, r7
     cmpne r6, #0
     cmpne r6, r8
+#ifdef TNCS_AWB59
+    moveq r1, r1, lsr #1
+    cmp r1, #1
+    movlo r1, #1
+#else
     bne 2f
     movs r1, r1, lsr #1
     moveq r1, #1
+#endif
 2:  ldr r0, [r11,#CORE]
     cmp r0, #0
     ldrne r0, [r11,#SUMCORE]
@@ -238,6 +242,33 @@ next:
     ldr r0, [r11,#SUMB]
     mov r1, r6
     bl quotient
+#ifdef TNCS_AWB59
+    /* Clamp B/G itself before calculating warm-light Duv (spec section 4).
+       Do not quantize a non-warm estimate via an extra Q8 round trip. */
+    ldr r1, [r11,#SUMCORE]
+    mov r2, #195
+    cmp r5, #12
+    bhs 1f
+    cmp r6, r1, lsl #3
+    movhi r2, #230
+1:  ldr r3, =271
+    mul r1, r7, r2
+    cmp r0, r1, lsr #8
+    movlo r0, r1, lsr #8
+    mul r1, r7, r3
+    cmp r0, r1, lsr #8
+    movhi r0, r1, lsr #8
+    mov r1, r0
+    ldr r3, =558
+    cmp r4, r3
+    bls 3f
+    sub r4, r4, r3
+    add r4, r4, r4, lsl #1
+    add r4, r3, r4, lsr #2
+    mov r0, r0, lsl #8
+    mov r1, r7
+    bl quotient
+#else
     mov r0, r0, lsl #8
     mov r1, r7
     bl quotient
@@ -254,6 +285,7 @@ next:
     sub r4, r4, r1
     add r4, r4, r4, lsl #1
     add r4, r1, r4, lsr #2
+#endif
     mov r2, #241
     ldr r3, =266
 2:  cmp r0, r2
@@ -265,7 +297,7 @@ next:
     bl locus
     mul r1, r0, r5
     mov r1, r1, lsr #8
-    mov r0, #524288
+3:  mov r0, #524288
     bl quotient
     mov r5, r0
     mov r1, r4
@@ -305,14 +337,19 @@ next:
     mov r4, r4, lsr r0
     mov r5, r5, lsr r0
 publish:
+#ifdef TNCS_AWB59
+    wb_remember
+#endif
     orr r4, r4, r5, lsl #16
     str r4, [r11,#PENDING]
     ldr r2, [r11,#SAVED+16]  /* saved r6 is the result pointer */
     str r2, [r11,#DEST]
     b release
 reject:
+#ifndef TNCS_AWB59
     mov r3, #0
     str r3, [r11,#PAIR]
+#endif
 release:
     mov r2, r11
     add r3, r11, #SAVED
@@ -321,6 +358,7 @@ release:
     str r3, [r2,#LOCK]
     b stock_stats
 
+#ifndef TNCS_AWB59
 /* Same-task WB result copy: {R,Gr,Gb,B}. Preserve stock greens and keep
    the 3.2 DNG metadata in step without editing the DNG tag after the fact. */
 awb_output:
@@ -401,4 +439,5 @@ quotient:
     mov r0, r3
     bx lr
 awb_zero_end:
+#endif
     .ltorg

@@ -34,12 +34,13 @@ INK = (0xED, 0xDC, 0xEA, 0xF3, 0xDB)
 MODULE = (BUILD/'M1PLUS.BIN').read_bytes()
 SYMS = json.loads((BUILD/'symbols.json').read_bytes())
 TNCS = 'tncs_match' in SYMS
+TNCS_VERSION = 59 if 'assist_keys' in SYMS else 57
 if TNCS:
     import m1codec as mc
-    from tncs_adapter import IMAGE, tn
+    from tncs_adapter import IMAGES, tn
     from test_isp_f3 import decode
     raw = Path(os.environ['M1_ISP_IMAGE']).read_bytes()
-    tn.require(tn.sha(raw) == IMAGE, 'Expected matching TNCS MAIN')
+    tn.require(tn.sha(raw) == IMAGES[TNCS_VERSION], 'Expected matching TNCS MAIN')
     segs = decode(mc, raw)
     FW = f2image.Image({k: segs[mc.STREAMS[k]['va']] for k in ('text', 'rodata', 'data')})
 else:
@@ -212,6 +213,24 @@ class SoftPeak(unittest.TestCase):
             pix=np.frombuffer(self.u.mem_read(MENU,N),np.uint8).reshape(480,720)[:,176:]
             Image.fromarray(palette()[pix]).save(path/name)
 
+    def test_ratio_keyboard(self):
+        if 'ratio_choice' not in SYMS:self.skipTest('V59 only')
+        self.put(PAGE,0x1741000);self.put(0x1741000,0xb00)
+        for addr,n in [(0x416d5b40,9),(0x416d6b18,9),(0x416d6b24,2)]:self.put(addr,n)
+        self.call(SYMS['ext_osd_draw_cb'],15)
+        self.save_menu('ratio.png')
+        self.tap(600,30)
+        for key in '2.34D5:1<>':
+            k='123<456>789:0.DK'.index(key)
+            self.tap(244+136*(k%4),182+85*(k//4))
+        self.save_menu('keyboard.png')
+        self.assertEqual(bytes(self.u.mem_read(SYMS['input'],7)),b'2.35:1\0')
+        self.tap(652,437)
+        self.assertEqual(self.val('ratio_choice'),10)
+        self.save_menu('custom.png')
+        self.tap(407,96)
+        self.assertEqual(self.val('ratio_choice'),0)
+
     def test_settings(self):
         self.put(PAGE, 0x1741000);self.put(0x1741000,0xB00)
         self.call(SYMS['ext_osd_draw_cb'],15)
@@ -295,6 +314,125 @@ class SoftPeak(unittest.TestCase):
         self.tap(342,100,(342,300))
         self.assertEqual((self.val('g_panel_open'),self.val('preview_on')),(0,1))
 
+    @unittest.skipUnless('assist_keys' in SYMS,'TNCS V59')
+    def test_assist_switch(self):
+        pwm=[]
+        self.u.mem_map(0x30210000,0x3000)  # full press samples the ISP registers
+        def driver(u,addr,size,data):
+            pwm.append((self.reg(0),self.reg(1)))
+            self.service(u,addr,size,data)
+        self.u.hook_add(uc.UC_HOOK_CODE,driver,begin=0x240ac0,end=0x240ac0)
+        self.put(SYMS['g_orig_global_msg'],0)
+        def key(k):
+            self.put(0x1740008,0x10030+k)
+            self.assertEqual(self.call(SYMS['ext_global_msg'],0,0x1740000),1)
+        self.put(PAGE,0x1741000);self.put(0x1741000,0xb00)
+        self.call(SYMS['ext_osd_draw_cb'],15)
+        self.tap(620,30)
+        self.assertEqual(self.val('assist_on'),0)
+        key(0);key(1)
+        self.assertEqual(pwm,[])
+        self.call(0x37579c,1);self.call(0x37579c,0)
+        self.assertEqual(pwm,[(0,100),(0,0)])
+        self.tap(250,164)
+        self.assertEqual((self.val('assist_on'),self.val('preview_on')),(1,1))
+        self.assertEqual(self.u.mem_read(MENU+164*720+677,1)[0],0xdb)
+        self.save_menu('assist-on.png')
+        for lens,focus in ((0,0),(0,2),(1,1),(1,2)):
+            self.put(PAGE,PHOTO)
+            self.u.mem_write(0xc151477d,bytes([lens]))
+            self.put(0xc15147b0,lens)
+            self.u.mem_write(0xc14c76d2,bytes([focus]))
+            pwm.clear()
+            key(0);key(0);self.call(0x37579c,0)  # AF lock should not turn it off
+            key(2);self.call(0x37579c,1)  # late AF request during exposure
+            key(3);key(1);key(3)
+            self.assertEqual(pwm,[(0,v) for v in (100,100,0,0,100,0)])
+        self.put(PAGE,0x1741000)
+        key(0);self.tap(675,164)
+        self.assertEqual((self.val('assist_on'),self.val('assist_keys')),(0,0))
+        self.assertEqual(pwm[-2:],[(0,100),(0,0)])
+
+    @unittest.skipUnless('card_msg' in SYMS,'TNCS V59')
+    def test_card_confirmation(self):
+        progress,stamp,busy=0x416d6b10,0x416d6bb4,0x416d5b90
+        dialog,selected=0x416d6bcc,0x416d6b18
+        down,up,double,timer=0x400d0,0x400d1,0x400d2,0x7e575
+        buf,page=0x1740000,0x1741000
+        self.put(PAGE,page);self.put(page,0xb00)
+        self.put(0xc1469c4c,400<<16);self.put(0xc1469c50,260)
+        self.put(0xc1469c58,1<<16)
+        commits=[]
+        protected=0
+
+        jobs=(0x15edcd0,0x15edd0c,0x14e7d4,0x15ede8,0x43a40,0x7781c,0x15dd90,0x15eddac)
+        def intercept(u,addr,size,data):
+            if addr==0x15ecebc:
+                # Simulate the state at return, without starting a card job.
+                commits.append((self.word(dialog),self.word(progress)))
+                self.put(stamp,0);self.put(busy,1)
+                u.reg_write(UC_ARM_REG_PC,0x15ecf05)
+                return
+            if addr in jobs:
+                self.fail('Unexpected file operation at %x'%addr)
+            self.service(u,addr,size,data)
+            if addr==0x14e780:u.reg_write(UC_ARM_REG_R0,1)
+            if addr==0x163a54:u.reg_write(UC_ARM_REG_R0,protected)
+        for a in (0x15ecebc,*jobs,0x14e780,0x163a54,0x14defc):
+            self.u.hook_add(uc.UC_HOOK_CODE,intercept,begin=a,end=a)
+
+        def handler(action):
+            return self.word(self.word(0x160f088+(action-0x40)*4)+0x18)
+        def send(event):
+            self.put(buf+8,event)
+            self.call(handler(action),buf)
+        def tick(count):
+            for _ in range(count):
+                self.ms+=31
+                if self.ms%100<31:
+                    # Execute the actual Thumb call site from the background poll.
+                    self.call(0x15efda1,self.ms,until=0x15efda4)
+                send(timer)
+
+        # The third dialog is under reset (0x32), not card settings (0x31).
+        for action,header in ((0x44,0x31008d),(0x45,0x310075),(0x46,0x320073)):
+            self.assertEqual(self.word(self.word(0x160f088+(action-0x40)*4)),header)
+        self.assertEqual(handler(0x46),0x15ecdf9)
+        for action in (0x44,0x45):
+            self.put(0x416d5b88,2 if action==0x45 else 0)
+            self.put(0x416d5b8c,int(action==0x45))
+            self.assertEqual(handler(action),SYMS['card_msg'])
+            for a in (dialog,selected,0x416d5b40):self.put(a,action)
+            self.put(busy,0);commits.clear()
+            send(down);tick(3)
+            self.assertEqual(self.word(progress),93)
+            self.call(0x15f07d9,self.ms)  # unmodified v149 clears the same word
+            self.assertEqual(self.word(progress),0)
+            send(up);send(double);tick(36)
+            self.assertEqual(self.word(stamp),0)
+            for a,value in ((0xc1469c4c,203<<16),(0xc1469c50,308),
+                            (0xc1469c58,2<<16),(0x416d6e5c,2),(busy,1),
+                            (PAGE,PHOTO),(selected,0x46),(0x416d6d78,1)):
+                with self.subTest(action=action,changed=hex(a)):
+                    old=self.word(a)
+                    send(down);tick(24)
+                    self.put(a,value);tick(1);self.put(a,old);tick(36)
+                    self.assertEqual(self.word(stamp),0)
+                    self.assertEqual(commits,[])
+            send(down);tick(25);send(up);tick(36)
+            protected=1;send(down);tick(36);protected=0
+            if action==0x45:
+                self.put(0x416d5b88,0);send(down);tick(36);self.put(0x416d5b88,2)
+            send(down);tick(33)
+            self.assertEqual((self.word(progress),commits),(1023,[]))
+            tick(1);tick(36)
+            self.assertEqual(commits,[(action,1054)])
+        self.put(page,0x4004);self.put(progress,1)
+        self.assertEqual(self.call(0x15efda1,self.ms,until=0x15efda4),1)
+        self.put(page,0xb00);self.put(dialog,0x46);self.put(selected,0x46)
+        self.assertEqual(self.call(0x15efda1,self.ms,until=0x15efda4),0)
+        self.assertEqual(self.word(progress),0)
+
     def status(self, uri='/sp'):
         self.response = b''
         self.u.mem_write(0x1742000, uri.encode()+b'\0\0')
@@ -306,7 +444,7 @@ class SoftPeak(unittest.TestCase):
         self.u.mem_map(0x30210000,0x3000)
         if TNCS:
             self.assertEqual(self.call(SYMS['tncs_match']),1)
-            self.assertEqual(self.status('/lut')['pipeline'],'TNCS-57')
+            self.assertEqual(self.status('/lut')['pipeline'],f'TNCS-{TNCS_VERSION}')
         else:
             self.assertFalse(self.status('/lut')['isp'])
             for addr,word in ((0x3e68a4,0xea14f606),(0x3e6da0,0xea14f4d5),(0x3d751c,0x1b1532b7),
@@ -332,7 +470,7 @@ class SoftPeak(unittest.TestCase):
             self.put(shutter,state)
             self.call(SYMS['lut_tick'])
         expected=55 if 'lensless_focus' in SYMS else 54 if 'isp13_match' in SYMS else 53 if 'isp_sync' in SYMS else 45
-        self.assertEqual(clean['hud'],57 if TNCS else expected)
+        self.assertEqual(clean['hud'],TNCS_VERSION if TNCS else expected)
         if TNCS or 'isp13_match' in SYMS:
             self.assertEqual(clean['isp'],1)
             self.assertIn('mMeter',clean)
