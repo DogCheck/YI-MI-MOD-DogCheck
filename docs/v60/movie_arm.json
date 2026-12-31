@@ -1,0 +1,41 @@
+{
+  "model": "Offline AcqMov regression on packaged V59/V60. No sensor or encoded pixels.",
+  "firmware": "bda053dfd1ea6b428f4598c5441ae44543cc0aaf8a1a1b181ec403d546a88ac6",
+  "prior": "834c48f086efb3c7eb9cb5ada38517172db403dfc92a8037ae39d20e73f898eb",
+  "providers": {
+    "0": 6,
+    "2": 5,
+    "3": 4,
+    "5": 9,
+    "6": 8,
+    "7": 7
+  },
+  "gains": [
+    100,
+    160,
+    200,
+    201,
+    250,
+    320,
+    399,
+    400,
+    401,
+    800,
+    3199,
+    3200,
+    6400
+  ],
+  "standalone": {
+    "cases": 192,
+    "disabled": 48,
+    "weakened": 120,
+    "unchanged": 24
+  },
+  "module": "872a7bd34333fcb77be0fe0e9b84e2dbe61a318355468fe0b1a68c1ac895919b",
+  "paired": {
+    "cases": 192,
+    "disabled": 48,
+    "weakened": 120,
+    "unchanged": 24
+  }
+}

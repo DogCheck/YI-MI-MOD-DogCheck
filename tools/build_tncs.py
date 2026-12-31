@@ -107,6 +107,11 @@ AWB_HOOKS = {
     0x7d154: (0x7d110, 0xeb0b612d, 0xeb, 'wb_capture'),
     0x3ce10c: (0x3ce104, 0xebf7076d, 0xeb, 'wb_solve'),
 }
+V59_AWB = 'e89ac5e29f07e67524094efc8557b3673c49df74313b4c3fa8ca9ca010d868f9'
+MOVIE_START = AWB_START + 1852
+MOVIE_HOOKS = {
+    0x3d6cb8: (0x3d6ccc, 0xeb001948, 0xeb, 'movie_nr'),
+}
 
 
 def image_hooks(meta):
@@ -115,7 +120,9 @@ def image_hooks(meta):
     if meta.get('af_bytes'):
         require(meta['header'] == AUTHOR, 'AF needs the V57 base')
         hooks = V57_HOOKS | AF_HOOKS | (UI_HOOKS if meta.get('ui_bytes') else {})
-        return hooks | AWB_HOOKS if meta.get('awb_bytes') else hooks
+        if meta.get('awb_bytes'):
+            hooks |= AWB_HOOKS
+        return hooks | MOVIE_HOOKS if meta.get('movie_bytes') else hooks
     return V57_HOOKS if meta['header'] == AUTHOR else F3_HOOKS
 
 
@@ -323,6 +330,7 @@ def build(args):
     require(not args.af or v57, 'AF requires --f3 and the author --header')
     require(not args.ui_sync or args.af, 'UI synchronization requires --af')
     require(not args.awb_spec or args.ui_sync, 'V59 AWB requires --ui-sync')
+    require(not args.movie or args.awb_spec, 'V60 movie NR requires the full V59 --awb-spec build')
     hooks = V57_HOOKS if v57 else F3_HOOKS if args.f3 else HOOKS
     state = F3_STATE if args.f3 else STATE
     orig = (upstream/('work/32plus_orig/firmware.bin' if args.f3 else 'official/firmware_3.2-cn.bin')).read_bytes()
@@ -396,6 +404,19 @@ def build(args):
         hooks = hooks | AWB_HOOKS
         image = 'M1-TNCS-32f3.V59.OFFLINE.bin'
         print('AWB sync bytes:', len(wb.data))
+    if args.movie:
+        require(sha(wb.data) == V59_AWB and AREA+len(blob) == MOVIE_START, 'V59 AWB changed')
+        movie = cc.build([str(ROOT/'src/firmware/tncs_movie.S')], MOVIE_START,
+                         dict(native_args=0x3dd1e0, nr_done=AF_SYMS['nr_done']),
+                         keep=[v[3] for v in MOVIE_HOOKS.values()])
+        require(not movie.bss[1] and len(movie.data) == 12 and MOVIE_START+len(movie.data) <= END,
+                'Unexpected movie NR code size')
+        (out/'build/movie_nr.lst').write_text(cc.listing(movie), encoding='ascii')
+        symbols['movie_nr'] = movie.sym['movie_nr']
+        blob += movie.data
+        hooks = hooks | MOVIE_HOOKS
+        image = 'M1-TNCS-32f3.V60.OFFLINE.bin'
+        print('Movie NR bytes:', len(movie.data))
     print('ARM bytes including constants:', len(obj.data), 'Gamma:', sha(table))
     ranges = [(a, 4) for a in hooks] + [(AREA, END-AREA), (state, STATE_SIZE)]
     require(all(level == 'free' for _, _, level, _ in rescue_check.check(ranges)), 'Recovery path overlap')
@@ -442,6 +463,8 @@ def build(args):
         manifest.update(ui_bytes=len(ui.data), ui_sha256=sha(ui.data))
     if args.awb_spec:
         manifest.update(awb_bytes=len(wb.data), awb_sha256=sha(wb.data), awb_spec=AWB_SPEC)
+    if args.movie:
+        manifest.update(movie_bytes=len(movie.data), movie_sha256=sha(movie.data))
     (out/'build/manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     with (out/image).open('xb') as f:
         f.write(raw)
@@ -454,6 +477,7 @@ if __name__ == '__main__':
     parser.add_argument('--af', action='store_true', help='V58 MAIN only: isolate photo AF on V57 f3')
     parser.add_argument('--ui-sync', action='store_true', help='V59 MAIN only: serialize photo screen DMA first use')
     parser.add_argument('--awb-spec', type=Path, help='Combined V59: final 3-layer AWB PDF, requires --ui-sync')
+    parser.add_argument('--movie', action='store_true', help='V60 MAIN: keep native video NR, requires --awb-spec')
     for opt in ('upstream', 'spec', 'refs', 'out'):
         parser.add_argument('--'+opt, type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)

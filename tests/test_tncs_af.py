@@ -85,8 +85,10 @@ def compare(prior, new, meta):
             for va, (_, old, op, name) in hooks.items():
                 assert tn.word(data, va) == old
                 dest = meta['symbols'][name]
-                start, size = (tn.AF_START, meta['af_bytes']) if va in tn.AF_HOOKS else (
-                    (tn.UI_START, meta['ui_bytes']) if va in tn.UI_HOOKS else (tn.AWB_START, meta['awb_bytes']))
+                label, start = next((key, base_va) for key, base_va, group in (
+                    ('af', tn.AF_START, tn.AF_HOOKS), ('ui', tn.UI_START, tn.UI_HOOKS),
+                    ('awb', tn.AWB_START, tn.AWB_HOOKS), ('movie', tn.MOVIE_START, tn.MOVIE_HOOKS)) if va in group)
+                size = meta[label+'_bytes']
                 assert start <= dest < start+size and not dest % 4
                 struct.pack_into('<I', want, va-base, op << 24 | ((dest-va-8) >> 2))
         elif base == 0x43f800:
@@ -97,12 +99,13 @@ def compare(prior, new, meta):
             want[start:start+len(af)] = af
             if meta.get('ui_bytes'):
                 assert tn.sha(af) == tn.V58_AF
-                for label, va in (('ui', tn.UI_START), ('awb', tn.AWB_START)):
+                for label, va, limit in (('ui', tn.UI_START, 256), ('awb', tn.AWB_START, 4096),
+                                         ('movie', tn.MOVIE_START, 12)):
                     n = meta.get(label+'_bytes', 0)
                     if n:
                         start = va-base
                         payload = new[base][start:start+n]
-                        assert len(payload) == n <= (256 if label == 'ui' else 4096)
+                        assert len(payload) == n <= limit
                         assert tn.sha(payload) == meta[label+'_sha256']
                         want[start:start+n] = payload
         assert want == new[base], hex(base)
@@ -164,10 +167,14 @@ def arm(stock, old, new, sym):
     direct = [dict(kind=k, channel=b) for k in (0, 1, 3, 0x15, 0x16, 0x17) for b in (0, 1)]
     direct.extend([dict(pc=0x3d8114), dict(movie=1), dict(scene=5)])
     a, b = (gain.Probe(hw, segments) for segments in (old, new))
+    if 'movie_nr' in sym:
+        native = gain.Probe(hw, old)
+        native.cam.put(0x3d6cbc, tn.word(stock[0x2000], 0x3d6cbc))
     for kw in direct:
-        assert a.run(750, **kw) == b.run(750, **kw) and a.reads == b.reads, kw
+        ref = native if 'movie_nr' in sym and kw.get('kind') == 3 else a
+        assert ref.run(750, **kw) == b.run(750, **kw) and ref.reads == b.reads, kw
     print('[PASS] AF stock traces:', stable, 'single changes:', changes, 'multiple:', multiple,
-          'unchanged bypass/direct:', len(bypass), len(direct))
+          'bypass/direct checks:', len(bypass), len(direct))
     return dict(baselines=examples, stable=stable, single=changes, multiple=multiple, combinations=combinations,
                 bypass=len(bypass), direct=len(direct), new_global_stores=0)
 

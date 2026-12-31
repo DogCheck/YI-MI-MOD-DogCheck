@@ -93,7 +93,9 @@ def check_image(mc, orig, raw, old, new, meta, curve):
         _, word, opcode, name = hooks[va]
         assert tn.word(text, va) == before == word and after >> 24 == opcode
         target = va + 8 + 4*(after & 0xffffff)
-        if va in tn.AWB_HOOKS:
+        if va in tn.MOVIE_HOOKS:
+            assert target == meta['symbols'][name] == tn.MOVIE_START
+        elif va in tn.AWB_HOOKS:
             assert tn.AWB_START <= target == meta['symbols'][name] < tn.AWB_START+meta['awb_bytes']
         elif va in tn.UI_HOOKS:
             assert tn.UI_START <= target == meta['symbols'][name] < tn.UI_START+meta['ui_bytes']
@@ -130,6 +132,12 @@ def check_image(mc, orig, raw, old, new, meta, curve):
             assert 0 < len(wb) == meta['awb_bytes'] <= 4096 and tn.sha(wb) == meta['awb_sha256']
             ro[end:end+len(wb)] = wb
             end += len(wb)
+        if meta.get('movie_bytes'):
+            assert end == tn.MOVIE_START-0x43f800 and meta['awb_sha256'] == tn.V59_AWB
+            movie = new[0x43f800][end:end+meta['movie_bytes']]
+            assert len(movie) == meta['movie_bytes'] == 12 and tn.sha(movie) == meta['movie_sha256']
+            ro[end:end+len(movie)] = movie
+            end += len(movie)
         assert end == start+meta['size']
     else:
         # bulk.fit may append filler after the DMA table, never before it.
@@ -175,7 +183,7 @@ def isp_camera(f, hw, segments, state=tn.STATE):
     return c
 
 
-def check_isp(f, hw, cam, ref, spec, curve, f3=False):
+def check_isp(f, hw, cam, ref, spec, curve, f3=False, movie_nr=False):
     count = 0
     for kind in (0, 1, 3):
         for ch in (0, 1):
@@ -215,7 +223,9 @@ def check_isp(f, hw, cam, ref, spec, curve, f3=False):
                     assert t['published'] and t['gamma'] == tn.DMA | 0xc0000000
                     assert cam.m.mem_read(t['gamma'], 4096) == curve
                     nr = list(old['nr'])
-                    if gain <= 200:
+                    if movie_nr and kind == 3:
+                        assert t['nr'] == old['nr'], (kind, ch, gain)
+                    elif gain <= 200:
                         nr[0] = 0
                     elif gain < 3200:
                         nr[9:11] = [0, 0]
@@ -676,6 +686,7 @@ def main():
     ap.add_argument('--from-v56', type=Path, help='Test upgrade and rollback from the paired V56 f3 image')
     ap.add_argument('--from-v57', type=Path, help='Test upgrade and rollback from the paired V57 f3 image')
     ap.add_argument('--from-v58', type=Path, help='Test upgrade and rollback from the V58 AF image')
+    ap.add_argument('--from-v59', type=Path, help='Test upgrade and rollback from the V59 AWB image')
     args = ap.parse_args()
     if not __debug__:
         raise ValueError('Assertions required')
@@ -711,7 +722,8 @@ def main():
     report['awb'] = check_awb(hw, c, meta['symbols'], spec, v57)
     check_wb_matrix(hw, c, meta['symbols'], spec, v57)
     c.m.mem_write(state, bytes(tn.STATE_SIZE))
-    report['unaffected' if f3 else 'non_portrait'], report['isp'] = check_isp(f, hw, c, isp_camera(f, hw, old, state), spec, curve, f3)
+    report['unaffected' if f3 else 'non_portrait'], report['isp'] = check_isp(
+        f, hw, c, isp_camera(f, hw, old, state), spec, curve, f3, bool(meta.get('movie_bytes')))
     for at in (state-16, state+tn.STATE_SIZE):
         assert c.m.mem_read(at, 16) == b'!'*16
     if args.camera:
@@ -741,6 +753,11 @@ def main():
             prior = args.from_v58.read_bytes()
             assert v57 and meta['ui_bytes'] and tn.sha(prior) == tn.V58_IMAGE
             full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V58 f3 TNCS AF')
+        if args.from_v59:
+            import tncs_adapter
+            prior = args.from_v59.read_bytes()
+            assert v57 and meta['movie_bytes'] and tn.sha(prior) == tncs_adapter.V59_IMAGE
+            full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V59 f3 TNCS AWB')
         if args.from_dc1:
             dc = args.from_dc1.read_bytes()
             assert f3 and tn.sha(dc) == 'fd457a009d392de8b0f243a9e7bc8e0362428042d582a652a59cd9078cd71fcd'

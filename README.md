@@ -4,6 +4,12 @@
 
 **[我们做了什么](docs/PROJECT_HISTORY.md) · [拍摄与调色操作](docs/FEATURES.md) · [外置 LUT 格式](docs/LUT_FORMAT.md) · [历次成品发布](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases)**
 
+## V60 TNCS 主固件：低 ISO 录像横纹排查
+
+针对 V59 在 ISO 400 以下录制的视频中出现横纹的反馈，V60 让录像保留各视频规格的原厂降噪参数，避免拍照设置覆盖它们。保留 @番茄君 的 TNCS 色彩和白平衡，无需更换现有 TNCS 模块或重新转换 LUT。
+
+**384 组录像配置离线测试通过，横纹是否消失仍待真机原片验证。** 本次提供[修改说明和复测方法](docs/TNCS_V60_MOVIE.md)、[固件源码](src/firmware/tncs_movie.S)和[模拟记录](docs/v60/movie_arm.json)，不含刷机镜像。
+
 ## V59 TNCS + V59 R2 模块（离线测试版）
 
 本次发布修改源码、测试和模拟截图，不含可直接刷入的镜像或 SD 模块。参见 [第三方内容说明](LICENSES.md)。V42 是旧版 ISP，不能混用。

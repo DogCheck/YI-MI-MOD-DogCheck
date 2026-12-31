@@ -1,0 +1,42 @@
+{
+  "sha256": "bda053dfd1ea6b428f4598c5441ae44543cc0aaf8a1a1b181ec403d546a88ac6",
+  "gamma": "TNCS author 2048 (M1 31cn Isp Color Nr.c)",
+  "model": "Synthetic inputs; no ISP pixels or DMA timing",
+  "arm_header_bytes_verified": 5200,
+  "awb": 52,
+  "unaffected": 138,
+  "isp": 192,
+  "warnings": [
+    "a second try in the same session overwrites the boot loader block (every package with an IPL record does this, the official one too): after a failed write do NOT start the update again and do NOT remove the battery; follow section 8 of notes/boot_safety.md"
+  ],
+  "update": [
+    "Base 3.2-f3: c3fbfc8875e734e68c2e18688a6dd17ddfe3687257bf85c9c72da93ac5a2d84a",
+    "Full ISP candidate: bda053dfd1ea6b428f4598c5441ae44543cc0aaf8a1a1b181ec403d546a88ac6",
+    "ND1 write including trailing 512 bytes in FIRM checked against stock 3.2-cn.",
+    "3.2-f3 -> ISP (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "3.2-f3 -> ISP (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> 3.2-f3 (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> 3.2-f3 (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "battery 49: rejected (-2), no writes.",
+    "truncated: rejected (-1), no writes.",
+    "extra bytes: rejected (-1), no writes.",
+    "BLOCKER: simulated power cut after write 2/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 30/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 58/59: invalid MAIN, IPL Decode Error.",
+    "OFFLINE ONLY. Full update is not atomic. Rollback tests require a working MAIN.",
+    "Base V59 f3 TNCS AWB: 834c48f086efb3c7eb9cb5ada38517172db403dfc92a8037ae39d20e73f898eb",
+    "Full ISP candidate: bda053dfd1ea6b428f4598c5441ae44543cc0aaf8a1a1b181ec403d546a88ac6",
+    "ND1 write including trailing 512 bytes in FIRM checked against stock 3.2-cn.",
+    "V59 f3 TNCS AWB -> ISP (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "V59 f3 TNCS AWB -> ISP (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> V59 f3 TNCS AWB (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> V59 f3 TNCS AWB (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "battery 49: rejected (-2), no writes.",
+    "truncated: rejected (-1), no writes.",
+    "extra bytes: rejected (-1), no writes.",
+    "BLOCKER: simulated power cut after write 2/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 30/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 58/59: invalid MAIN, IPL Decode Error.",
+    "OFFLINE ONLY. Full update is not atomic. Rollback tests require a working MAIN."
+  ]
+}
