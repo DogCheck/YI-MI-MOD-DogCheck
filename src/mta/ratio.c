@@ -117,22 +117,31 @@ void ratio_mask(volatile u8 *p) {
     previous=PAIR(x,y);
 }
 
+volatile u32 digital_zoom;
+u32 photo_zoom(void) {
+    u32 z=digital_zoom;
+    if(!z || z>ZOOM_LIMIT || get_prop(8) || ((u32 (*)(void))0x15e6a75u)())return 0;
+    return z;
+}
+
 /* Tag each exposure by v149's photo-info pointer, not the current dial. */
 static volatile struct {u32 info,pair;} shots[16];
+static volatile u8 zooms[16];
 static u32 seq;
 void ratio_shot(u32 info) {
     ((void (*)(u32))0x15e12bcu)(info);
     u32 i=ratio_choice,k=seq++%16;
     for(int j=0;j<16;j++)if(shots[j].info==info)shots[j].info=0;
+    shots[k].info=0;
     shots[k].pair=i>=4 && ratio_active()==i?value(i):0;
+    zooms[k]=photo_zoom();
     shots[k].info=info;
 }
 #define R(o) MEM32(rec+(o))
-static u32 shot(u32 rec) {
-    if(!rec)return 0;
-    u32 info=R(0xa50);if(!info)return 0;
-    for(int j=0;j<16;j++)if(shots[j].info==info)return shots[j].pair;
-    return 0;
+static int shot(u32 rec) {
+    u32 info=rec?R(0xa50):0;
+    if(info)for(int j=0;j<16;j++)if(shots[j].info==info && (shots[j].pair || zooms[j]))return j;
+    return -1;
 }
 static void desc(u32 p,u32 w,u32 h,u32 line,u32 rows) {
     MEM32(p+8)=w;MEM32(p+12)=h;MEM32(p+16)=line;MEM32(p+20)=rows;
@@ -140,18 +149,25 @@ static void desc(u32 p,u32 w,u32 h,u32 line,u32 rows) {
 }
 typedef s32 (*scale_fn)(u32,u32,u32,u32,u32,u32,u32,u32,u32,u32,u32,u32);
 u32 ratio_dev(u32 rec,u32 again) {
-    u32 v=shot(rec);
-    if(!v)return ((u32 (*)(u32,u32))0x15e2118u)(rec,again);
+    int k=shot(rec);
+    if(k<0)return ((u32 (*)(u32,u32))0x15e2118u)(rec,again);
+    u32 z=zooms[k],v=shots[k].pair;
     u32 w=R(0x228),h=R(0x22c),cw=w,ch=h,pw=R(0x148),ph=R(0x14c);
-    if(!R(0x4c)||!R(0x118c)||R(0x220)!=2||w*3!=h*4||w<640||w>8192||h>6144||
-       R(0x230)!=w||R(0x234)!=h||!pw||!ph||pw>1920||ph>1440||pw*3!=ph*4||
+    if(!R(0x4c)||!R(0x118c)||R(0x220)!=2||w<640||w>8192||!h||h>6144||
+       R(0x230)!=w||R(0x234)!=h||!pw||!ph||pw>1920||ph>1440||
+       (v && (w*3!=h*4||pw*3!=ph*4))||
        !R(0x1150)||!R(0x1154)||!R(0x1158)||R(0x318)!=160||R(0x31c)!=120)return 0;
-    fit(v,&cw,&ch,16);fit(v,&pw,&ph,16);
+    if(v){fit(v,&cw,&ch,16);fit(v,&pw,&ph,16);}
+    if(z){
+        cw=((2*cw/(2+z)+8)&~15u);
+        ch=((2*ch/(2+z)+4)&~7u);
+    }
     u32 buf=R(0x1158)&0x1fffffffu;
     if((buf&3)||buf<0x1000000u||buf>0x20000000u-160*120*2)return 0;
     if(cw>w||ch>h||pw>R(0x150)||ph>R(0x154)||!cw||!ch||!pw||!ph)return 0;
     if(((scale_fn)0x15e2020u)(R(0x1150),w,h,((w-cw)/2)&~1u,(h-ch)/2,cw,ch,R(0x1154),pw,0,pw,ph))return 0;
     desc(rec+0x220,cw,ch,w,h);desc(rec+0x140,pw,ph,pw,ph);
+    if(!v)v=PAIR(w,h);
     u32 qw=720,qh=480,tw=160,th=120;fit(v,&qw,&qh,2);fit(v,&tw,&th,4);
     desc(rec+0xd0,qw,qh,720,480);desc(rec+0x308,tw,th,160,120);
     volatile u32 *thumb=(volatile u32 *)((R(0x1158)&0x1fffffff)+0x40000000u);
@@ -159,7 +175,7 @@ u32 ratio_dev(u32 rec,u32 again) {
     return 1;
 }
 static int cropped(u32 rec) {
-    return R(0xbf4)==2 && (R(0xbfc)<R(0xc04)||R(0xc00)<R(0xc08)) && shot(rec);
+    return R(0xbf4)==2 && (R(0xbfc)<R(0xc04)||R(0xc00)<R(0xc08)) && shot(rec)>=0;
 }
 void ratio_date(u32 rec) {
     u32 addr=R(0xbf0);

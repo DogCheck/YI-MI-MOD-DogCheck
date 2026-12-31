@@ -1,5 +1,8 @@
 /* M1 live focus monitor. The screen task owns all pixel writes. */
 #include "soft_peak.h"
+#if LUT_TNCS == 59
+#include "ratio.h"
+#endif
 #define HOT static inline __attribute__((always_inline))
 #define PERIODIC 0x12aab8u
 #define PLANE4 0xcd1600u
@@ -141,6 +144,9 @@ static int scaler(struct window *v) {
     v->sx=MEM32(0x30190084u);v->sy=MEM32(0x30190088u);
     v->dx=MEM32(0x301900a8u)&65535;v->dy=MEM32(0x301900acu)&65535;
     u32 low=MEM8(0xc1514764u)-1u<5?96:384;
+#if LUT_TNCS == 59
+    if(digital_zoom) low=96;
+#endif
     return v->x<=240 && v->y<=120 && v->w<720 && v->h<=481 &&
         v->sx<720*1024 && v->sy<480*1024 && v->dx>=low && v->dy>=low &&
         v->dx<=16384 && v->dy<=16384;

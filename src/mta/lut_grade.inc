@@ -135,7 +135,11 @@ int isp1_prepare(const struct profile *p,const signed char *g,const volatile u32
     Grade snapshot;
     for(int i=0;i<TUNES;i++) snapshot[i]=g[i];
     dst->profile=p;dst->revision=stamp;
-    int ok=compose(dst,p,snapshot,external);
+    int ok=
+#if LUT_TNCS == 59
+        p->mode==38 ||
+#endif
+        compose(dst,p,snapshot,external);
     /* Both readers use the same uncached allocation. Publish the whole layer
      * with one aligned word, never write through another cache alias. */
     __asm__ volatile("" ::: "memory");
@@ -192,6 +196,11 @@ __asm__(
     "ldr r2,[sp,#20]\n ldr r0,[r2,#0x148]\n cmp r0,#1\n ldr r1,=ceq_seen\n"
     "addls r1,r1,r0,lsl #3\n mov r0,#0\n strls r0,[r1]\n"
     "ldr r0,[ip]\n ldr r0,[r0,#104]\n cmp r0,r8\n bne 4f\n"
+#if LUT_TNCS == 59
+    /* The original f3 writer owns the entire monochrome CEQ packet. */
+    "cmp r8,#38\n bne 5f\n ldr r0,[r2,#0x148]\n cmp r0,#1\n"
+    "ldmia ip,{r3,r4}\n stmls r1,{r3,r4}\n b 4f\n 5:\n"
+#endif
     "ldr r0,[r2,#16]\n cmp r0,#5\n beq 4f\n"
     "ldr r0,=0xc09c3038\n ldr r0,[r0]\n cmp r0,#4\n bhi 4f\n"
     /* Mirror v149 roll_on(). Ending a roll leaves its 'R' and size intact. */
@@ -263,6 +272,13 @@ static int current_edit(u32 token,const struct layer *l) {
            l->profile->mode==CURRENT && edit_ready();
 }
 
+#if LUT_TNCS == 59
+static int mono_gamma(void) {
+    u32 address=GAMMA_SLOT;
+    return address==(0xc09ef75cu>>2) || address==(0xc09f075cu>>2);
+}
+#endif
+
 /* Never invoke the full monitor initializer for a style edit. Build a local
  * context and use the same colour writers as the original monitor, bank 0. */
 static int update_monitor(u32 token,const struct layer *l) {
@@ -276,7 +292,26 @@ static int update_monitor(u32 token,const struct layer *l) {
     if(ctx[4]==5 || !current_edit(token,l)) return 0;
     u32 mode=p->mode;
     ctx[0x148/4]=0;ctx[0x44/4]=mode;
+#if LUT_TNCS == 59
+    /* The native selection job can publish MONITOR_MODE before the matrix
+     * and gamma writers run. Check the live bank too, in both directions. */
+    static u32 base_pending;
+    if((MONITOR_MODE==38)!=(mode==38) || mono_gamma()!=(mode==38) ||
+       (mode==38 && MEM32(0x30210cb0u))) base_pending=1;
+#endif
     MONITOR_MODE=mode;
+#if LUT_TNCS == 59
+    if(base_pending) {
+        u32 index=0;
+        ((void (*)(u32,u32 *))0x3d748cu)(0,ctx);
+        if(!current_edit(token,l)) return 0;
+        /* Mirror the signed B[1] coefficient as in full monitor setup. */
+        MEM32(0x30210eacu)=(s32)(MEM32(0x30210cb0u)<<21)>>21;
+        ((void (*)(u32,u32 *,u32 *))0x3d7714u)(0,&index,ctx);
+        if(!current_edit(token,l)) return 0;
+        base_pending=0;
+    }
+#endif
 #ifndef LUT_TNCS
     u32 gamma=0xc0926000u+(mode>40?mode-39:p->matrices?1:0)*4096u;
     /* The exposure task can independently reload gamma. Do not use its
@@ -398,6 +433,10 @@ static u32 sample_rows(const volatile u32 *src) {
 }
 
 static int shadow_matches(const struct layer *l) {
+#if LUT_TNCS == 59
+    if(l->profile->mode==38) return mono_gamma() && !MEM32(0x30210cb0u) &&
+        !MEM32(0x30210eacu) && (isp1_ceq()&1) && l==isp1_active && !preparing;
+#endif
     if(!((MEM32(0x30210020u)&MEM32(0x30210024u))&(1u<<20)) || !tone_matches(l->curve)) return 0;
     for(u32 i=0;i<144;i++) {
         u32 a=i<96?0x30211d28u+4*i:0x30211ec8u+4*(i-96);

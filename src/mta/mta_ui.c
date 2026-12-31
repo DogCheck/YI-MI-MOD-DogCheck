@@ -1,7 +1,6 @@
 /* Dedicated Yi M1 Mutual Transfer Alliance (互传联盟) engine.
- * Non-blocking state machine:
- *   - Worker task ONLY runs short slices (BLE+DCIM scan, GATT handshake, log flush, 100ms select() slice).
- *   - SoftAP startup (0x163858) and Wi-Fi state polling run in mta_tick() on the GUI/main task.
+ * The GUI owns the AP lifecycle. Only the file worker uses sockets; it
+ * yields the queue while waiting for radio startup and phone association.
  *   - Detailed diagnostic log flushed incrementally to SD card root: \MTA.LOG. */
 #include "mta_ui.h"
 #include "mta_dev.h"
@@ -12,6 +11,9 @@
 #include "mta_wifi.h"
 #include "mta_ble.h"
 #include "../module/xh.h"
+#ifdef SHARE_END
+#include "share_picker.h"
+#endif
 
 #ifdef LUT_PAGE
 #pragma clang attribute push(__attribute__((noinline)), apply_to=function)
@@ -26,6 +28,10 @@
 /* 0xc00..0x2fff now holds the card bank. Stream ZIP in the former
  * 8-slot bank, aligned inside the gap between M9 and its gamma tables. */
 #define MTA_LOG_MAX   0x0C00u
+#ifdef SHARE_END
+#define MTA_ZIP_BUF   SHARE_BLOCK
+#define MTA_ZIP_SIZE  SHARE_BYTES
+#else
 #define MTA_ZIP_BUF   0x4164D780u  /* follows photo guides and shutter labels */
 #ifdef ISP_CODE
 _Static_assert(ISP_CODE>=0x0164D980u && ISP_CODE<=0x0164DF00u,"Invalid ISP code boundary");
@@ -33,6 +39,7 @@ _Static_assert(ISP_CODE>=0x0164D980u && ISP_CODE<=0x0164DF00u,"Invalid ISP code 
 #else
 #define MTA_ZIP_SIZE  0x0780u
 _Static_assert(MTA_ZIP_BUF+MTA_ZIP_SIZE==0x4164DF00u,"ZIP overlaps M9");
+#endif
 #endif
 #else
 #define MTA_LOG_MAX   0x1000u
@@ -79,6 +86,10 @@ static mta_rng_ctx g_rng;
 static uint32_t g_log_len;
 static uint32_t g_mta_flushed;
 static char g_target_path[64];
+#ifdef SHARE_END
+static volatile uint8_t g_batch_count, g_pending_scan, g_full_scan;
+_Static_assert(SHARE_LIMIT==sizeof(g_files)/sizeof(*g_files),"batch file count");
+#endif
 
 void mta_set_target_file(const char *path) {
     if (!path || !path[0]) {
@@ -110,10 +121,18 @@ static volatile uint32_t g_last_offer_t0;
 static char g_sender_id[17];
 static volatile int32_t  g_srv_fd;    /* 0 closed, else fd + 1 */
 static volatile int32_t  g_ws_fd;     /* 0 closed, else fd + 1 */
+static volatile int32_t  g_pending_fd; /* accepted, no TLS data yet */
+static volatile uint32_t g_accept_t0;
 static volatile uint32_t g_ws_stage;  /* 0 wait ws, 1 wait vn ack, 2 wait status, 3 dl done */
 static volatile uint32_t g_dl_done_t0;
 static volatile uint32_t g_srv_t0;
 static volatile uint32_t g_worker_busy;
+
+enum {
+    AP_SETTLE_MS = 1100, AP_READY_MS = 5000, OFFER_MS = 20000,
+    JOIN_MS = 25000, CONNECT_MS = 15000, TRANSFER_IDLE_MS = 60000,
+    IO_IDLE_MS = 5000, MAX_RPC_FD = 31
+};
 
 /* ----------------------------------------------------------- \MTA.LOG (SD root) */
 #ifndef LUT_COLD
@@ -173,6 +192,7 @@ static void mta_log_flush_sync(void) {
         if (dev_sd_append_log("\\MTA.LOG", (const char *)MTA_LOG_BUF + g_mta_flushed, g_log_len - g_mta_flushed) > 0)
             g_mta_flushed = g_log_len;
     }
+    mta_log_wrap_if_needed();
 }
 static void log_env_header(const char *title) {
     mta_log_wrap_if_needed();
@@ -205,7 +225,7 @@ static void log_scan_report(int n, const mta_scan_diag *d) {
     log_raw(" devs="); log_sdec(n);
     log_nl();
 
-    for (int i = 0; i < d->raw_saved; i++) {
+    for (int i = 0; i < d->raw_saved && n==0; i++) {
         log_raw("  EV#"); log_dec(g_raw_evs[i].seq);
         log_raw(" type=0x"); log_hex(g_raw_evs[i].etype, 8);
         log_raw(" hex=");
@@ -264,9 +284,26 @@ static u32 prepare_file(int index) {
 
 static int scan_latest_dcim_files(int max_files) {
     if (max_files > 10) max_files = 10;
-    mta_memset(g_files, 0, sizeof(g_files));
     mta_st.file_count = 0;
     mta_st.total_bytes = 0;
+#ifdef SHARE_END
+    if (g_batch_count) {
+        unsigned count=g_batch_count;
+        g_batch_count=0;
+        u32 bytes=0;
+        for (unsigned i=0;i<count;i++) {
+            if (g_stop) return 0;
+            u32 n=prepare_file(i);
+            /* Leave room for every local/central directory entry and EOCD. */
+            if (!n || n>0xfffff800u-bytes) return 0;
+            bytes+=n;
+        }
+        mta_st.total_bytes=bytes;
+        mta_st.file_count=count;
+        return count;
+    }
+#endif
+    mta_memset(g_files, 0, sizeof(g_files));
 
     if (g_target_path[0] != 0) {
         mta_strcopy(g_files[0].path, g_target_path, sizeof(g_files[0].path));
@@ -330,18 +367,25 @@ static void mta_worker_entry(u32 *arg) {
     mta_step();
 }
 
-static void post_job(uint32_t kind) {
-    if (g_worker_busy) return;
+static int post_job(uint32_t kind) {
+    if (g_worker_busy) return 0;
     g_job_kind = kind;
     g_worker_busy = 1;
     u32 a = kind;
-    file_job(mta_worker_entry, &a, 4);
+    if (file_job(mta_worker_entry, &a, 4)) {
+        g_job_kind=0;
+        if (kind==1) { mta_st.err=-4; mta_st.state=6; }
+        if (kind==3) g_handshake_done=0;
+        g_worker_busy=0;
+        return 0;
+    }
+    return 1;
 }
 
 static void close_ws_socket(void) {
     int err = 0;
     if (g_ws_fd > 0) {
-        mta_tls_close(MTA_TLS_WS);
+        if (!g_stop) mta_tls_close(MTA_TLS_WS);
         m1_closesocket((int)(g_ws_fd - 1), &err);
         g_ws_fd = 0;
     }
@@ -349,6 +393,10 @@ static void close_ws_socket(void) {
 
 static void close_sockets(void) {
     int err = 0;
+    if (g_pending_fd > 0) {
+        m1_closesocket(g_pending_fd - 1, &err);
+        g_pending_fd = 0;
+    }
     close_ws_socket();
     if (g_srv_fd > 0) {
         m1_closesocket((int)(g_srv_fd - 1), &err);
@@ -357,13 +405,46 @@ static void close_sockets(void) {
 }
 
 /* ----------------------------------------------------------- TLS / File I/O */
+/* CPU1's select RPC copies one 32-bit mask, even though the SDK type is
+ * larger. Do not call recv on an incomplete TLS record without polling. */
+static int socket_ready(int fd, int writing) {
+    if ((unsigned)fd > MAX_RPC_FD) return 0;
+    u32 start = now_ms();
+    for (unsigned n=0; n<100 && !g_stop; n++) {
+        struct m1_fd_set mask;
+        struct m1_timeval tv = {0, 50000};
+        int err = 0;
+        m1_fd_zero(&mask);
+        m1_fd_set(fd, &mask);
+        u32 t = now_ms();
+        int rc = m1_select(fd+1, writing ? 0 : &mask, writing ? &mask : 0, 0, &tv, &err);
+        if (g_stop) return 0;
+        if (rc > 0 && m1_fd_isset(fd, &mask)) return 1;
+        if (rc < 0 || now_ms()-start >= IO_IDLE_MS) break;
+        u32 elapsed = now_ms()-t;
+        if (elapsed < 50u) dly_tsk(50u-elapsed);
+    }
+    if (!g_stop) {
+        mta_log(writing ? "TX stalled" : "RX stalled");
+        mta_st.err = -8;
+        g_stop = 1;
+    }
+    return 0;
+}
+
 static int m1_tls_rd(void *ctx, uint8_t *buf, int len) {
     int fd = (int)(uintptr_t)ctx, err = 0;
-    return m1_recv(fd, buf, len, 0, &err);
+    if (!socket_ready(fd, 0)) return -1;
+    int n = m1_recv(fd, buf, len, 0, &err);
+    if (n > 0) g_srv_t0 = now_ms();
+    return n;
 }
 static int m1_tls_wr(void *ctx, const uint8_t *buf, int len) {
     int fd = (int)(uintptr_t)ctx, err = 0;
-    return m1_send(fd, buf, len, 0, &err);
+    if (!socket_ready(fd, 1)) return -1;
+    int n = m1_send(fd, buf, len, 0, &err);
+    if (n > 0) g_srv_t0 = now_ms();
+    return n;
 }
 static u32 g_rd_fh[4];
 static uint32_t g_rd_open;
@@ -379,7 +460,7 @@ static void m1_file_rd_close(void) {
 
 static int m1_file_rd(void *ctx, int idx, uint32_t off, uint8_t *buf, int len) {
     (void)ctx;
-    if (idx < 0 || idx >= (int)mta_st.file_count) return -1;
+    if (g_stop || idx < 0 || idx >= (int)mta_st.file_count) return -1;
     if (g_rd_open && (g_rd_idx != idx || g_rd_pos != off))
         m1_file_rd_close();
     if (!g_rd_open) {
@@ -400,7 +481,10 @@ static int m1_file_rd(void *ctx, int idx, uint32_t off, uint8_t *buf, int len) {
     }
     int got = file_read(g_rd_fh, buf, (u32)len) ? -1 : (int)g_rd_fh[3];
     if (got > len) got = -1;
-    if (got > 0) g_rd_pos += (uint32_t)got;
+    if (got > 0) {
+        g_rd_pos += (uint32_t)got;
+        g_srv_t0 = now_ms(); /* ZIP checksum pass also counts as progress. */
+    }
     if (got <= 0 || g_rd_pos >= g_files[idx].size)
         m1_file_rd_close();
     return got;
@@ -470,12 +554,31 @@ int mta_get_dev_label(uint32_t idx, char *out, int cap) {
 }
 
 /* ----------------------------------------------------------- Public triggers */
-void mta_start_scan(void) {
-    if (mta_st.state >= 1 && mta_st.state <= 4) return;
+static void release_ap(void) {
     if (g_mta_owns_ap) {
         m1_wifi_stop_ap();
         g_mta_owns_ap = 0;
     }
+}
+
+static void start_scan(int full) {
+    if (mta_st.state >= 1 && mta_st.state <= 4) return;
+#ifdef SHARE_END
+    if (g_worker_busy || g_srv_fd || g_ws_fd) { g_pending_scan=full ? 2 : 1; return; }
+    g_pending_scan=0;
+    g_full_scan=full;
+    g_dev_idx=MTA_BLE_MAX_DEVS;
+    g_batch_count=0;
+#else
+    (void)full;
+#endif
+    g_target_path[0]=0;
+    mta_st.dev_count=mta_st.mta_count=0;
+    mta_st.sent_bytes=mta_st.total_bytes=mta_st.file_count=0;
+    if (g_mta_owns_ap) release_ap();
+#ifdef SHARE_END
+    else if (!m1_wifi_is_stopping()) dev_wifi_force_stop();
+#endif
     g_stop = 0;
     g_scan_only = 1;
     g_skip_ble_scan = 0;
@@ -485,8 +588,23 @@ void mta_start_scan(void) {
     post_job(1);
 }
 
+void mta_start_scan(void) { start_scan(0); }
+#ifdef SHARE_END
+void mta_scan_full(void) { start_scan(1); }
+uint32_t mta_retry_target(void) {
+    return !g_worker_busy && !g_pending_scan && !g_srv_fd && !g_ws_fd && g_skip_ble_scan ? g_dev_idx : MTA_BLE_MAX_DEVS;
+}
+uint32_t mta_requested(void) { return g_ws_stage >= 2; }
+#endif
+
 static void start_send(uint32_t mode, uint32_t dev_idx, int selected) {
-    if (mta_st.state >= 1 && mta_st.state <= 4) return;
+    if (g_worker_busy || g_srv_fd || g_ws_fd || (mta_st.state >= 1 && mta_st.state <= 4)) return;
+#ifdef SHARE_END
+    if (g_pending_scan) return;
+    if (mode!=3) g_batch_count=0;
+#endif
+    release_ap();
+    g_stop_wait_t0 = 0;
     g_stop = 0;
     g_scan_only = 0;
     g_skip_ble_scan = selected;
@@ -499,11 +617,12 @@ static void start_send(uint32_t mode, uint32_t dev_idx, int selected) {
     g_dl_done_t0 = 0;
     mta_st.err = 0;
     mta_st.sent_bytes = 0;
+    mta_st.total_bytes=mta_st.file_count=0;
     mta_st.state = 1;
     g_reoffer_cnt = 0;
     g_last_offer_t0 = 0;
     g_sender_id[0] = 0;
-    log_env_header("YI M1 MTA SESSION START");
+    log_env_header("YI M1 MTA SESSION START R2");
     seed_rng();
     post_job(1);
 }
@@ -517,30 +636,51 @@ void mta_start_send_dev(uint32_t mode, uint32_t dev_idx) {
         start_send(mode, dev_idx, 1);
 }
 
-void mta_stop(void) {
-    g_stop = 1;
-    if (!g_worker_busy) close_sockets();
-    if (g_mta_owns_ap) {
-        m1_wifi_stop_ap();
-        g_mta_owns_ap = 0;
+#ifdef SHARE_END
+void mta_start_batch(uint32_t dev,const share_path *paths,unsigned count) {
+    if (!count || count>SHARE_LIMIT || dev>=mta_st.dev_count || !g_devs[dev].is_mta ||
+        g_pending_scan || g_worker_busy || (mta_st.state>=1 && mta_st.state<=4)) return;
+    g_target_path[0]=0;
+    for (unsigned i=0;i<count;i++) {
+        if (!paths[i][0] || paths[i][sizeof(share_path)-1]) return;
+        mta_memcpy(g_files[i].path,paths[i],sizeof(share_path));
     }
-    if (mta_st.state >= 1 && mta_st.state <= 4) {
-        mta_log("USER STOP");
-        mta_st.state = 6;
-        if (!g_worker_busy) post_job(2);
+    g_batch_count=count;
+    start_send(3,dev,1);
+}
+#endif
+
+/* Never tear down CPU2 underneath an in-flight socket call. The current
+ * job (or a queued flush) closes sockets; a later GUI tick drops the AP. */
+static void finish_session(int err, const char *reason) {
+    if (err) g_stop = 1;
+    mta_st.err = err;
+    mta_st.state = err ? 6 : 5;
+    if (!g_worker_busy) {
+        mta_log(reason);
+        post_job(2);
     }
 }
 
+void mta_stop(void) {
+#ifdef SHARE_END
+    g_pending_scan=0;
+#endif
+    if (mta_st.state >= 1 && mta_st.state <= 4) finish_session(-9, "USER STOP");
+}
+
 void mta_close_session(void) {
-    g_stop = 1;
-    if (!g_worker_busy) close_sockets();
-    if (g_mta_owns_ap) {
-        m1_wifi_stop_ap();
-        g_mta_owns_ap = 0;
-    }
-    if (mta_st.state >= 1 && mta_st.state <= 4) {
-        mta_st.state = 6;
-    }
+    mta_stop();
+    if (!g_worker_busy) g_target_path[0]=0;
+}
+
+static int ap_ready(void) {
+    /* start_ap sets WIFI_ST=1 itself, before the radio has a channel. */
+    if (!MEM32(0xc0a02100u)) return 0;
+    u32 p[7];
+    m1_wifi_get_cpu2_p2p_status(p);
+    u32 ch = p[3] & 255u;
+    return p[0]==0x50325021u && p[1] && !p[2] && !p[4] && ch>=1 && ch<=14;
 }
 
 /* Called from pages_tick() on GUI/main task (~100 ms) — NEVER blocks! */
@@ -550,6 +690,11 @@ void mta_tick(uint32_t restarted) {
         g_job_kind = 0;
         g_srv_fd = 0;
         g_ws_fd = 0;
+        g_pending_fd = 0;
+        g_mta_owns_ap = 0;
+#ifdef SHARE_END
+        g_pending_scan = 0;
+#endif
         g_handshake_done = 0;
         g_ws_stage = 0;
         if (mta_st.state >= 1 && mta_st.state <= 4)
@@ -558,8 +703,19 @@ void mta_tick(uint32_t restarted) {
     }
 
     dev_diag_tick();
-
     uint32_t st = mta_st.state;
+    if ((st == 5 || st == 6) && !g_worker_busy && (g_srv_fd || g_ws_fd)) {
+        post_job(2);
+        return;
+    }
+#ifdef SHARE_END
+    if (g_pending_scan && !g_worker_busy) {
+        start_scan(g_pending_scan==2);
+        return;
+    }
+#endif
+    if ((st == 5 || st == 6) && !g_worker_busy) release_ap();
+
     if (st == 2 && !g_worker_busy) {
         /* Start SoftAP on the GUI task so the worker task is 100% free! */
         if (g_stop) {
@@ -570,7 +726,8 @@ void mta_tick(uint32_t restarted) {
         }
         if (m1_wifi_is_stopping()) {
             if (g_stop_wait_t0 == 0) g_stop_wait_t0 = now_ms();
-            if (now_ms() - g_stop_wait_t0 < 3000u) return;
+            if (now_ms() - g_stop_wait_t0 >= 3000u) finish_session(-5, "WiFi stop timeout");
+            return;
         }
         g_stop_wait_t0 = 0;
         mta_log("Starting SoftAP");
@@ -578,94 +735,85 @@ void mta_tick(uint32_t restarted) {
         if (ap_ok == 1) g_mta_owns_ap = 1;
         log_raw("SoftAP start ret="); log_sdec(ap_ok);
         log_raw(" wifi_st="); log_sdec(m1_wifi_state()); log_nl();
+        if (ap_ok != 1) { finish_session(-5, "SoftAP unavailable"); return; }
         g_ap_wait_t0 = now_ms();
         g_last_wst = (uint32_t)(m1_wifi_state() + 1);
         g_saw_ap_up = (m1_wifi_state() >= 1);
         g_handshake_done = 0;
         mta_st.state = 3;
-        post_job(2);
         return;
     }
 
     if (st == 3) {
         int wst = m1_wifi_state();
+        u32 elapsed = now_ms() - g_ap_wait_t0;
+        if (g_stop || (g_saw_ap_up && !wst)) {
+            finish_session(-5, "SoftAP closed");
+            return;
+        }
+        if (elapsed >= (g_handshake_done ? OFFER_MS : AP_READY_MS)) {
+            finish_session(-5, g_handshake_done ? "GATT timeout" : "P2P not ready");
+            return;
+        }
+        if (g_worker_busy) return;
         if ((uint32_t)(wst + 1) != g_last_wst) {
             g_last_wst = (uint32_t)(wst + 1);
             log_raw("["); log_dec(now_ms()); log_raw("] WIFI_ST -> "); log_sdec(wst); log_nl();
             if (wst >= 1) g_saw_ap_up = 1;
-            if (!g_worker_busy) post_job(2);
         }
-        if (g_stop || (g_saw_ap_up && wst == 0)) {
-            m1_wifi_uninstall_cpu2_p2p_hook();
-            mta_log("SoftAP closed");
-            mta_st.state = 6;
-            if (!g_worker_busy) post_job(2);
-            return;
-        }
-        /* Trigger BLE GATT handshake once SoftAP is up and an MTA device was discovered */
-        if (wst >= 1 && !g_handshake_done && !g_worker_busy && mta_st.mta_count > 0) {
+        if (!wst || elapsed < AP_SETTLE_MS || !ap_ready()) return;
+        if (!g_handshake_done && mta_st.mta_count > 0) {
+            mta_log("P2P ready; starting GATT");
             g_handshake_done = 1;
             post_job(3);
             return;
         }
-        /* Open TCP/TLS 8443 early once SoftAP is up (do not wait for WIFI_ST=2) */
-        if (wst >= 1 && !g_worker_busy && (g_handshake_done || mta_st.mta_count == 0)) {
-            mta_log("Opening TCP/TLS 8443 early (SoftAP up)");
-            dev_log_line("MTA", "listen 8443 early", 1);
-            g_ws_stage = 0;
-            g_dl_done_t0 = 0;
-            g_srv_t0 = now_ms();
-            mta_st.state = 4;
-            post_job(4);
-            return;
-        }
-        if (now_ms() - g_ap_wait_t0 > 60000u) {
-            m1_wifi_uninstall_cpu2_p2p_hook();
-            mta_log("Timeout (60s) waiting for phone to join SoftAP");
-            mta_st.err = -1;
-            mta_st.state = 6;
-            if (!g_worker_busy) post_job(2);
-        }
+        /* Listen before association so the phone's first SYN can queue. */
+        mta_log("Opening TCP/TLS 8443 early (SoftAP up)");
+        g_srv_t0 = now_ms();
+        mta_st.state = 4;
+        post_job(4);
         return;
     }
 
     if (st == 4) {
         int wst = m1_wifi_state();
-        if ((uint32_t)(wst + 1) != g_last_wst) {
-            g_last_wst = (uint32_t)(wst + 1);
+        /* A late DHCP event starts a fresh TCP deadline, not the tail of
+         * the old association deadline. This also applies during re-offer. */
+        int changed = (uint32_t)(wst+1) != g_last_wst;
+        if (changed) {
+            g_last_wst = (uint32_t)(wst+1);
+            if (wst == 2) g_srv_t0 = now_ms();
+        }
+        u32 last = g_srv_t0;
+        u32 idle = now_ms() - last;
+        u32 limit = wst != 2 ? JOIN_MS : (g_ws_stage < 2 ? CONNECT_MS : TRANSFER_IDLE_MS);
+        if (!wst || idle >= limit || ((g_ws_fd || g_pending_fd) && wst != 2)) {
+            if (g_ws_stage == 3) finish_session(0, "Transfer finished");
+            else finish_session(-1, !wst || g_ws_fd ? "Connection lost/idle" :
+                                wst != 2 ? "Phone join timeout" : "TCP/TLS timeout");
+            return;
+        }
+        if (g_worker_busy) return;
+        if (changed) {
             log_raw("["); log_dec(now_ms()); log_raw("] WIFI_ST -> "); log_sdec(wst); log_nl();
-            if (wst >= 1) g_saw_ap_up = 1;
             if (wst == 2) {
                 mta_log("Phone joined SoftAP (WIFI_ST=2)!");
                 dev_log_line("MTA", "phone joined WIFI_ST=2", 1);
-                g_srv_t0 = now_ms();
             }
-            if (!g_worker_busy) post_job(2);
+            post_job(2);
+            return;
         }
-        if (!g_worker_busy) {
-            if (g_stop || wst == 0 || (now_ms() - g_srv_t0 > 60000u)) {
-                close_sockets();
-                m1_wifi_uninstall_cpu2_p2p_hook();
-                mta_log("Server stopped/timeout");
-                mta_st.state = g_ws_stage == 3 ? 5 : 6;
-                post_job(2);
-                return;
-            }
-            if (g_ws_stage == 3 && g_dl_done_t0 > 0 && (now_ms() - g_dl_done_t0 > 5000u)) {
-                close_sockets();
-                mta_log("Transfer finished (post-download wait done)");
-                mta_st.state = 5;
-                post_job(2);
-                return;
-            }
-            if (wst == 1 && g_ws_fd <= 0 && mta_st.mta_count && g_reoffer_cnt < 3 &&
-                g_last_offer_t0 && now_ms() - g_last_offer_t0 >= 8000u) {
-                g_reoffer_cnt++;
-                post_job(5);
-                return;
-            }
-            post_job(4);
+        if (g_ws_stage == 3 && now_ms() - g_dl_done_t0 >= 5000u) {
+            finish_session(0, "Transfer finished (post-download wait done)");
+            return;
         }
+        if (wst == 1 && !g_ws_fd && mta_st.mta_count && g_reoffer_cnt < 2 &&
+            now_ms() - g_last_offer_t0 >= 8000u && ap_ready()) {
+            if (post_job(5)) g_reoffer_cnt++;
+            return;
+        }
+        if (!g_srv_fd || wst == 2) post_job(4);
     }
 }
 
@@ -684,17 +832,20 @@ static const char *sender_id(void) {
 
 static int offer(uint32_t idx) {
     char mac[18];
+    u32 started=now_ms();
     m1_wifi_get_mac_str(mac);
     int rc = m1_ble_handshake(&g_devs[idx], &g_rng, sender_id(), MTA_AP_SSID, MTA_AP_PSK,
                               mac, MTA_PORT_DEFAULT, m1_wifi_get_freq_mhz(), "YI M1",
                               mta_st.file_count, &g_peer_info, &g_stop, mta_log);
-    log_raw("GATT DEV#"); log_dec(idx); log_raw(" rc="); log_sdec(rc); log_nl();
+    mta_log_wrap_if_needed();
+    log_raw("GATT DEV#"); log_dec(idx); log_raw(" rc="); log_sdec(rc);
+    log_raw(" ms="); log_dec(now_ms()-started); log_nl();
     return rc;
 }
 
 /* A rescan can reorder the device list. A rotated address is only usable
  * when exactly one matching sender ID was advertised. */
-static void refresh_target(uint32_t idx) {
+static int refresh_target(uint32_t idx) {
     mta_scan_diag diag;
     mta_ble_dev old;
     mta_memcpy(&old, &g_devs[idx], sizeof(old));
@@ -712,21 +863,30 @@ static void refresh_target(uint32_t idx) {
     }
     mta_st.mta_count = count;
     g_dev_idx = match >= 0 ? (uint32_t)match : MTA_BLE_MAX_DEVS;
-    if (match >= 0 && !g_stop) offer((uint32_t)match);
+    return match >= 0 && !g_stop ? offer((uint32_t)match) : -12;
 }
 
-/* Short non-blocking slice executed inside the worker task */
+/* Header and WS buffers are dead before the first ZIP read. Reuse the
+ * worker block rather than growing the file task's TLS call stack. */
+struct control_buffers { char in[768], out[512]; };
+
 void mta_step(void) {
     uint32_t kind = g_job_kind;
     g_job_kind = 0;
+    if (g_stop) goto done;
 
     if (kind == 1) {
         if (!g_skip_ble_scan) {
             for (int w = 0; w < 20 && !g_stop && m1_wifi_is_stopping(); w++)
                 dly_tsk(50);
             mta_scan_diag diag;
-            int n = m1_ble_scan(g_devs, MTA_BLE_MAX_DEVS, 4000, &g_stop,
+            u32 scan_ms=4000,started=now_ms();
+#ifdef SHARE_END
+            if (g_scan_only && !g_full_scan) scan_ms=0; /* adaptive discovery */
+#endif
+            int n = m1_ble_scan(g_devs, MTA_BLE_MAX_DEVS, scan_ms, &g_stop,
                                 g_raw_evs, &diag, mta_log);
+            log_raw("BLE scan ms="); log_dec(now_ms()-started); log_nl();
             if (n < 0) {
                 mta_st.err = n;
                 mta_st.dev_count = 0;
@@ -759,34 +919,42 @@ void mta_step(void) {
         } else {
             int max_f = (g_mode == 0) ? 1 : (g_mode == 1 ? 5 : 10);
             int fn = scan_latest_dcim_files(max_f);
-            mta_log_flush_sync();
             if (fn <= 0) {
                 mta_log("NO DCIM FILES FOUND");
                 mta_log_flush_sync();
                 mta_st.err = -2;
                 mta_st.state = 6;
             } else {
+                log_raw("Prepared files="); log_dec(mta_st.file_count);
+                log_raw(" bytes="); log_dec(mta_st.total_bytes); log_nl();
                 mta_st.state = 2; /* hand off to mta_tick() on GUI task to start SoftAP */
             }
         }
     } else if (kind == 2) {
         mta_log_flush_sync();
     } else if (kind == 3 || kind == 5) {
-        /* SoftAP shares the radio with BLE. Only the first offer needs this wait. */
-        if (kind == 3) {
-            for (int s = 0; s < 10 && !g_stop; s++) dly_tsk(100);
-            log_raw("P2P freq="); log_dec(m1_wifi_get_freq_mhz()); log_nl();
+        if (g_mta_owns_ap && (!m1_wifi_state() || !ap_ready())) {
+            mta_log("Radio lost before offer");
+            mta_st.err = -5;
+            mta_st.state = 6;
+            goto done;
         }
+        if (kind == 5 && m1_wifi_state() == 2) goto done;
+        int rc = -12;
+        if (kind == 3) {
+            log_raw("P2P freq="); log_dec(m1_wifi_get_freq_mhz()); log_nl();
+        } else mta_log("Phone not joined; retry GATT");
+        mta_log_flush_sync();
         if (g_skip_ble_scan) {
             uint32_t i = g_dev_idx;
             if (!g_stop && i < mta_st.dev_count && g_devs[i].is_mta) {
-                int rc = offer(i);
+                rc = offer(i);
                 if (kind == 3 && (rc == -12 || rc == -16) && !g_stop) {
                     dly_tsk(500);
                     if (!g_stop) rc = offer(i);
                     if ((rc == -12 || rc == -16) && !g_stop) {
                         dly_tsk(500);
-                        if (!g_stop) refresh_target(i);
+                        if (!g_stop) rc = refresh_target(i);
                     }
                 }
             }
@@ -795,7 +963,8 @@ void mta_step(void) {
             for (uint32_t i = 0; i < mta_st.dev_count && tries < 4 && !g_stop; i++) {
                 if (!g_devs[i].is_mta) continue;
                 tries++;
-                if (!offer(i)) {
+                rc = offer(i);
+                if (!rc) {
                     g_dev_idx = i;
                     g_skip_ble_scan = 1;
                     break;
@@ -803,8 +972,19 @@ void mta_step(void) {
             }
         }
         g_last_offer_t0 = now_ms();
+        if (kind == 3 && rc && !g_stop) {
+            mta_log("GATT failed; no offer delivered");
+            mta_st.err = rc;
+            mta_st.state = 6;
+        }
         mta_log_flush_sync();
     } else if (kind == 4) {
+#ifdef SHARE_END
+        _Static_assert(sizeof(struct control_buffers) <= SHARE_BYTES, "control scratch");
+        struct control_buffers *buf = (struct control_buffers *)SHARE_BLOCK;
+#else
+        struct control_buffers local, *buf = &local;
+#endif
         int err = 0;
         if (g_srv_fd <= 0) {
             int srv = m1_tcp_listen(MTA_PORT_DEFAULT);
@@ -813,75 +993,116 @@ void mta_step(void) {
             dev_log_str("tcp_listen(8443)="); dev_log_s32(srv);
             dev_log_end(1);
             mta_log_flush_sync();
-            if (srv < 0) {
-                m1_wifi_set_p2p_enable(0);
-                mta_st.err = srv;
+            if ((unsigned)srv > MAX_RPC_FD) {
+                if (srv >= 0) m1_closesocket(srv, &err);
+                mta_st.err = srv < 0 ? srv : -6;
                 mta_st.state = 6;
-                g_worker_busy = 0;
-                return;
+                goto done;
             }
             g_srv_fd = srv + 1;
+            goto done;
         }
+        if (m1_wifi_state() != 2 || g_stop) goto done;
 
-        int sfd = (int)(g_srv_fd - 1);
+        if (g_pending_fd && now_ms()-g_accept_t0 >= IO_IDLE_MS) {
+            mta_log("TLS first byte timeout");
+            mta_st.err = -8;
+            mta_st.state = 6;
+            goto done;
+        }
+        int sfd = (g_pending_fd ? g_pending_fd : g_srv_fd) - 1;
         int wfd = (g_ws_fd > 0) ? (int)(g_ws_fd - 1) : -1;
         int maxfd = (wfd > sfd) ? wfd : sfd;
         struct m1_fd_set rfds;
-        struct m1_timeval tv = {0, 100000}; /* 100 ms non-blocking slice */
+        struct m1_timeval tv = {0, 20000}; /* One short poll per GUI tick. */
         m1_fd_zero(&rfds);
         m1_fd_set(sfd, &rfds);
         if (wfd >= 0) m1_fd_set(wfd, &rfds);
-        int sr = m1_select(maxfd + 1, &rfds, 0, 0, &tv, &err);
+        int sr;
+        if (wfd >= 0 && MTA_TLS_WS->rx_pos < MTA_TLS_WS->rx_len) {
+            m1_fd_zero(&rfds);
+            m1_fd_set(wfd, &rfds);
+            sr = 1;
+        } else sr = m1_select(maxfd + 1, &rfds, 0, 0, &tv, &err);
+        if (g_stop) goto done;
+        if (sr < 0) {
+            log_raw("select error="); log_sdec(err); log_nl();
+            mta_st.err = -6;
+            mta_st.state = g_ws_stage == 3 ? 5 : 6;
+            goto done;
+        }
 
-        if (sr > 0 && m1_fd_isset(sfd, &rfds)) {
+        if (sr > 0 && m1_fd_isset(sfd, &rfds) && !g_pending_fd) {
             struct m1_sockaddr_in cli_sa;
             int alen = 16;
             mta_memset(&cli_sa, 0, sizeof(cli_sa));
             int cli = m1_accept(sfd, &cli_sa, &alen, &err);
             log_raw("accept() = "); log_sdec(cli);
             log_raw(" err="); log_sdec(err); log_nl();
-            if (cli >= 0) {
+            mta_log_flush_sync();
+            if ((unsigned)cli > MAX_RPC_FD || g_stop) {
+                if (cli >= 0) m1_closesocket(cli, &err);
+                mta_st.err = -6;
+                mta_st.state = 6;
+                goto done;
+            }
+            /* A phone may connect and never send its ClientHello. Keep
+             * the file queue free between polls until data is readable. */
+            g_pending_fd = cli + 1;
+            g_accept_t0 = g_srv_t0 = now_ms();
+        } else if (sr > 0 && m1_fd_isset(sfd, &rfds)) {
+            int cli = sfd;
+            g_pending_fd = 0;
+            mta_log("TLS first data");
+            mta_log_flush_sync();
+            {
                 mta_tls_conn *tls = (g_ws_fd <= 0) ? MTA_TLS_WS : MTA_TLS_DL;
                 uint32_t t0 = now_ms();
                 int trc = mta_tls_accept(tls, (void *)(uintptr_t)cli, m1_tls_rd, m1_tls_wr, &g_rng);
                 uint32_t tls_ms = now_ms() - t0;
                 log_raw("mta_tls_accept() = "); log_sdec(trc);
                 log_raw(" ms="); log_dec(tls_ms); log_nl();
+                mta_log_flush_sync();
                 dev_log_begin("MTA");
                 dev_log_str("tls_accept rc="); dev_log_s32(trc);
                 dev_log_str(" ms="); dev_log_u32(tls_ms);
                 dev_log_end(1);
                 if (trc == 0) {
-                    char hdr[768];
-                    int hlen = mta_http_read_headers(tls, hdr, sizeof(hdr));
+                    char *hdr = buf->in;
+                    int hlen = mta_http_read_headers(tls, hdr, sizeof(buf->in));
                     log_raw("HTTP hdr len="); log_sdec(hlen);
                     if (hlen <= 0) {
                         log_raw(" closed=0x"); log_hex((uint32_t)tls->closed, 6);
-                    } else {
-                        log_raw(" req=");
-                        for (int q = 0; q < hlen && q < 64 && hdr[q] != '\r' && hdr[q] != '\n'; q++)
-                            log_ch(hdr[q]);
                     }
                     log_nl();
-                    if (hlen > 0 && mta_strncmp(hdr, "GET /websocket", 14) == 0) {
-                        close_ws_socket();
+                    if (!g_ws_fd && hlen > 0 && mta_strncmp(hdr, "GET /websocket", 14) == 0) {
                         g_ws_fd = cli + 1;
                         if (mta_ws_accept(tls, hdr) == 0) {
-                            char msg[512];
-                            int mn = mta_fmt_version_negotiation(0, 1, msg, sizeof(msg));
-                            mta_ws_send_text(tls, msg, (size_t)mn);
-                            g_ws_stage = 1;
-                            mta_log("WS handshake + versionNegotiation sent");
-                        } else {
-                            close_ws_socket();
+                            int mn = mta_fmt_version_negotiation(0, 1, buf->out, sizeof(buf->out));
+                            if (mn > 0 && !mta_ws_send_text(tls, buf->out, (size_t)mn)) {
+                                g_ws_stage = 1;
+                                mta_log("WS handshake + versionNegotiation sent");
+                            }
                         }
-                    } else if (hlen > 0 && mta_strncmp(hdr, "GET /download", 13) == 0) {
+                        if (g_ws_stage != 1) {
+                            mta_log("WS negotiation failed");
+                            mta_st.err = -7;
+                            mta_st.state = 6;
+                        }
+                    } else if (g_ws_stage == 2 && hlen > 0 && mta_strncmp(hdr, "GET /download", 13) == 0) {
                         mta_log("HTTP /download ZIP stream start");
+                        mta_log_flush_sync();
+                        u32 started=now_ms();
+                        mta_st.sent_bytes=0;
                         int zrc = mta_http_send_zip(tls, g_files, (int)mta_st.file_count,
                                                     NULL, m1_file_rd, on_progress,
                                                     (uint8_t *)MTA_ZIP_BUF, MTA_ZIP_SIZE);
                         m1_file_rd_close();
-                        log_raw("HTTP /download rc="); log_sdec(zrc); log_nl();
+                        g_srv_t0=now_ms();
+                        mta_log_wrap_if_needed();
+                        log_raw("HTTP /download rc="); log_sdec(zrc);
+                        log_raw(" bytes="); log_dec(mta_st.sent_bytes);
+                        log_raw(" ms="); log_dec(g_srv_t0-started); log_nl();
                         dev_log_begin("MTA");
                         dev_log_str("DL rc="); dev_log_s32(zrc);
                         dev_log_str(" sent="); dev_log_u32(mta_st.sent_bytes);
@@ -897,6 +1118,7 @@ void mta_step(void) {
                             mta_st.state = 6;
                         }
                     } else {
+                        mta_log("Unexpected HTTP request or disconnect");
                         mta_tls_close(tls);
                         m1_closesocket(cli, &err);
                     }
@@ -906,9 +1128,9 @@ void mta_step(void) {
             }
             mta_log_flush_sync();
         } else if (sr > 0 && wfd >= 0 && m1_fd_isset(wfd, &rfds)) {
-            char rx[512];
+            char *rx = buf->in;
             int is_close = 0;
-            int rlen = mta_ws_recv_text(MTA_TLS_WS, rx, sizeof(rx), &is_close);
+            int rlen = mta_ws_recv_text(MTA_TLS_WS, rx, sizeof(buf->in), &is_close);
             if (is_close || rlen < 0) {
                 log_raw("WS closed rlen="); log_sdec(rlen);
                 log_raw(" close="); log_sdec(is_close); log_nl();
@@ -922,27 +1144,26 @@ void mta_step(void) {
                 }
                 mta_log_flush_sync();
             } else if (rlen > 0) {
-                log_raw("WS RX: "); log_raw(rx); log_nl();
-                dev_log_begin("MTA");
-                dev_log_str("WS_RX "); dev_log_sstr(rx, 64u);
-                dev_log_end(1);
                 char mtype[16], mname[32];
                 int mid = 0;
                 const char *json = NULL;
                 if (mta_ws_parse_msg(rx, mtype, sizeof(mtype), &mid,
                                      mname, sizeof(mname), &json) == 0) {
+                    log_raw("WS RX: "); log_raw(mtype); log_ch(':'); log_raw(mname); log_nl();
                     if (mta_strncmp(mtype, "ack", 3) == 0 &&
                         mta_strncmp(mname, "versionNegotiation", 18) == 0 &&
                         g_ws_stage == 1) {
-                        char tx[512];
                         int tn = mta_fmt_send_request(1, "1001", sender_id(), "YI M1",
                                                       g_files, (int)mta_st.file_count,
-                                                      tx, sizeof(tx));
-                        if (tn > 0) {
-                            mta_ws_send_text(MTA_TLS_WS, tx, (size_t)tn);
+                                                      buf->out, sizeof(buf->out));
+                        if (tn > 0 && !mta_ws_send_text(MTA_TLS_WS, buf->out, (size_t)tn)) {
                             g_ws_stage = 2;
                             mta_log("WS TX: sendRequest sent");
                             dev_log_line("MTA", "WS_TX sendRequest", 1);
+                        } else {
+                            mta_log("WS TX: sendRequest failed");
+                            mta_st.err = -7;
+                            mta_st.state = 6;
                         }
                     } else if (mta_strncmp(mtype, "action", 6) == 0 &&
                                mta_strncmp(mname, "status", 6) == 0) {
@@ -970,6 +1191,17 @@ void mta_step(void) {
         }
     }
 
+done:
+    if (g_stop || mta_st.state == 5 || mta_st.state == 6) {
+        m1_file_rd_close();
+        close_sockets();
+        g_target_path[0]=0;
+        if (g_stop) {
+            mta_st.state=6;
+            log_raw("Session stopped err="); log_sdec(mta_st.err); log_nl();
+        }
+        mta_log_flush_sync();
+    }
     g_worker_busy = 0;
 }
 #ifdef LUT_PAGE

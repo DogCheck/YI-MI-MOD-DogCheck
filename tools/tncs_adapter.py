@@ -22,6 +22,9 @@ def layout(image, output, input_hues):
     text, ro = (mc.decode(mc.parse(fw.stream(k))[0]) for k in ('text', 'rodata'))
     sites = {va: tn.word(text, va) for va in tn.V57_HOOKS}
     base = mc.STREAMS['rodata']['va']
+    if version == 59:
+        tn.require(ro[0x52a59a-base:0x52a59f-base] == bytes([0,24,39,1,38]),
+                   'Unexpected photo style mapping')
     area = ro[tn.AREA-base:tn.DMA+4096-base]
     check = 0
     for word, in struct.iter_unpack('<I', area):

@@ -32,7 +32,9 @@ def check_pair(out, segments, module, sym):
            'lut_live', 'stock_isp_match', 'stock_isp_resume', 'lut_aux'}
     assert not old.intersection(sym), old.intersection(sym)
     entry = struct.unpack_from('<I',data,16)[0]
-    assert entry in (0xc162e604,0xc1632604) and entry == sym['ext_entry'] | 0xc0000000
+    assert entry in (0xc162a604,0xc162e604,0xc1632604) and entry == sym['ext_entry'] | 0xc0000000
+    if 'share_tick' in sym:
+        assert entry == 0xc162a604
     for lo, hi in [(0x160c294, 0x160c3b4), (0x16225dc, min(sym['ext_entry']-4,0x16325dc))]:
         assert not any(data[lo-hw.BASE:hi-hw.BASE])
     for i in range(8):

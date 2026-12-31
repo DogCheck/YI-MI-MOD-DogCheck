@@ -5,16 +5,17 @@
  *   ADRP     = 0x01648000 (file offset hdr[7] = 0x6E000, size 0x559E4, sum==0)
  *
  * Optional software peaking is composed after the author's live-view UI.
- * USB / HDMI / Android MTA (互传联盟) is integrated as a dedicated full-width
- * native Row 4 (y=340..409, 70px) inside "设置 -> 基础设置" (page 0x0B00, sub=0x32),
- * rendered with smooth 2bpp anti-aliased Chinese + ASCII glyphs (微软雅黑)
- * using author's exact 3-level CLUT ramps.
+ * Settings keep v149's native details and confirmations. On TNCS V59 the
+ * 0x32 list backs page 2 of the Settings tab, with switches on page 3.
  */
 #include <stdint.h>
 #include "../module/mod.h"
 #include "mta_dev.h"
 #include "mta_ui.h"
 #include "mta_wifi.h"
+#ifdef SHARE_END
+#include "share_picker.h"
+#endif
 #ifdef LUT_PAGE
 #include <hud_zh_font.h>
 #else
@@ -52,7 +53,7 @@ extern u32 es_refresh_install(void); /* early wake on a new live-view shutter */
 
 #define PAGE_SETTINGS       0x0B00u   /* 全部设置 (6-tab Settings screen on Plane 3) */
 #define PAGE_PLAYBACK       0x4004u   /* Playback screen (author AirDrop swipe-up entry) */
-#define SUB_BASIC_SETTINGS  0x32u     /* 设置 -> 基础设置 (Rows 0..3 used, Row 4..5 free!) */
+#define SUB_BASIC_SETTINGS  0x32u     /* Parent of the four native detail pages */
 #define SUB_CONN_SETTINGS   0x48u     /* 设置 -> 视频/连接 -> 连接设置 */
 #define GLOBAL_MSG_PTR      0xC09BBFD0u
 #define AUTHOR_OSD_PLANE    MEM32(0x416D6ACCu)
@@ -129,7 +130,7 @@ typedef void (*fn_airdrop_t)(u32 arg);
 
 /* Exact author 0x0B00 sub-menu geometry (verified from 0x015EA1C6..0x015EA29A) */
 #define PANE_X          176
-#define ENTRY_PANE_W    520                 /* x=176..695 (matches author's 基础设置 rows 0..3) */
+#define ENTRY_PANE_W    520                 /* x=176..695 (native rows 0..3) */
 #define ENTRY_RIGHT     (PANE_X + ENTRY_PANE_W)
 #define OPEN_PANE_W     (SCREEN_W - PANE_X) /* 544: x=176..719 covers far-right edge cleanly */
 #define OPEN_RIGHT      SCREEN_W
@@ -139,7 +140,7 @@ typedef void (*fn_airdrop_t)(u32 arg);
 #define ENTRY_DIV_W     492                 /* 204 + 492 = 696 */
 #define OPEN_DIV_W      (SCREEN_W - TEXT_X) /* 516: 204 + 516 = 720 */
 
-/* Dedicated full-width Row 4 inside "设置 -> 基础设置" (y=340..409, below author's 4 rows 60..339) */
+/* Rows below the four native items */
 #define BTN_X           PANE_X
 #define BTN_Y           (HDR_H + 4 * ROW_H) /* 340 */
 #define BTN_W           ENTRY_PANE_W        /* 520 */
@@ -164,6 +165,16 @@ extern void ext_web_v(void);
 extern void hdmi_route_v(void);
 extern void hdmi_remove_v(void);
 u32 hdmi_live_session;
+static volatile u32 hdmi_resolution;
+
+/* Keep both TV standards in the EDID subset. The stock selector still
+ * chooses timing, and handles an absent or incompatible sink unchanged. */
+static u32 hdmi_choose(u32 caps,u32 arg,u32 region) {
+    static const u16 masks[]={0,0x210,0x108};
+    u32 n=hdmi_resolution;
+    if(n<3 && (caps&masks[n])) caps&=masks[n];
+    return ((u32 (*)(u32,u32,u32))0x34394u)(caps,arg,region);
+}
 
 /* All globals zero-initialized in .bss (no writable .data!) */
 u32 g_orig_web;
@@ -174,7 +185,7 @@ static u32 g_last_sub;
 static u32 g_set_draw_countdown;
 static u32 g_need_full_restore;
 static u32 g_last_redraw_ms;
-static u32 g_panel_open; /* 0: author, 1: connections, 2: software peaking, 3: basic page 2 */
+static u32 g_panel_open; /* 0: author, 1: connections, 2: peaking, 3: switches */
 #ifdef LUT_PAGE
 void open_peak_settings(void) {
     AUTHOR_PAGE_SWITCH(0xC09BBF58u,PAGE_SETTINGS);
@@ -197,11 +208,16 @@ static u32 g_blen;
 #endif
 
 /* Playback (0x4004) swipe-up 2-way chooser state (all zero-initialized in .bss) */
-static u32 g_pb_mode;      /* 0 none, 1 chooser, 2 MTA picker, 3 author AirDrop */
+static u32 g_pb_mode;      /* 0 none, 1 chooser, 2 phones, 3 AirDrop, 4 photos */
 static u32 g_pb_mode_t0;
 static u32 g_pb_last_pid;
+#ifndef SHARE_END
 static u32 g_pb_last_dev;
+#endif
 static u32 g_drawn_pct;
+#ifdef SHARE_END
+static u32 g_drawn_requested;
+#endif
 static u32 g_pb_airdrop_arg;
 static u32 g_pb_down;
 static s32 g_pb_down_x;
@@ -531,6 +547,7 @@ static void draw_row(int row, const char *left, const char *right, const u8 rram
     ext_fill_rect(TEXT_X, y + ROW_H - 2, OPEN_DIV_W, 2, C_DIV_SUB);
 }
 
+#if LUT_TNCS != 59
 static void draw_settings_entry(void) {
 #ifdef LUT_PAGE
     ext_fill_rect(560, 2, ENTRY_RIGHT-560, HDR_H-4, C_HDR_BG);
@@ -538,12 +555,13 @@ static void draw_settings_entry(void) {
 #endif
     ext_fill_rect(BTN_X, BTN_Y, BTN_W, 2 * BTN_H, C_BG_RIGHT);
     ext_fill_rect(BTN_X, BTN_Y, 2, 2 * BTN_H, C_LINE);
-    draw_row(4, "扩展功能 (USB/HDMI/互传)", ">    ", k_ramp_amber);
+    draw_row(4, "扩展功能 (USB/HDMI)", ">    ", k_ramp_amber);
     draw_row(5, "软件峰值", sp_on ? "开启  >    " : "关闭  >    ", k_ramp_amber);
 }
+#endif
 
 #if LUT_TNCS == 59
-static u32 assist_on;
+volatile u32 assist_on;
 /* S1 and S2 are independent switches. Only S1 alone owns the lamp. */
 static volatile u32 assist_keys;
 static void assist_key(u32 key) {
@@ -551,6 +569,11 @@ static void assist_key(u32 key) {
     u32 next=!assist_on ? 0 : (key&1) ? old&~bit : old|bit;
     assist_keys=next;
     if ((old==1)!=(next==1)) ((void (*)(u32))0x8b74cu)(next==1);
+}
+
+void assist_toggle(void) {
+    assist_on = !assist_on;
+    if (!assist_on) assist_key(1);
 }
 
 /* AF normally extinguishes the lamp when focus locks. Keep the native
@@ -671,8 +694,6 @@ static void draw_conn_wifi_row(void) {
 
 static void draw_settings_pane(void) {
     int wst = m1_wifi_state();
-    g_drawn_mta_st = mta_st.state;
-    g_drawn_devs = mta_st.dev_count;
     g_drawn_wst = wst;
 
     /* Full-width right pane x=176..719: seamless header (60px) + 6 rows (70px) = 480px */
@@ -680,16 +701,12 @@ static void draw_settings_pane(void) {
     ext_fill_rect(PANE_X, 0, OPEN_PANE_W, HDR_H, C_HDR_BG);
     ext_fill_rect(PANE_X, 0, 2, SCREEN_H, C_LINE);
     if (g_panel_open == 2u) { draw_peak_pane(); return; }
-#ifdef LUT_PAGE
+#if defined(LUT_PAGE) && LUT_TNCS != 59
     if (g_panel_open == 3u) {
         ext_draw_utf8(TEXT_X, 17, "<  基础设置", k_ramp_white, 560);
         ext_draw_utf8(598, 17, "2/2", k_ramp_amber, ENTRY_RIGHT);
         draw_row(0, "实时预览", preview_ready ? 0 : "---", k_ramp_amber);
         if (preview_ready) settings_switch(preview_on,94);
-#if LUT_TNCS == 59
-        draw_row(1, "半按对焦辅助灯常亮", 0, k_ramp_amber);
-        settings_switch(assist_on,94+ROW_H);
-#endif
         draw_row(5, "< 返回", 0, k_ramp_white);
         return;
     }
@@ -705,26 +722,8 @@ static void draw_settings_pane(void) {
     /* Row 1: HDMI LIVE */
     draw_row(1, "HDMI 实时画面", dev_hdmi_live ? "开启" : "关闭", k_ramp_amber);
 
-    /* Row 2: ANDROID MTA SCAN / STOP */
-    const char *m_val = "扫描设备 >";
-    if (mta_st.state == 1) m_val = "扫描中 [停止]";
-    else if (mta_st.state == 2 || mta_st.state == 3) m_val = "连接中 [停止]";
-    else if (mta_st.state == 4) m_val = "发送中 [停止]";
-    else if (mta_st.state == 5 && mta_st.dev_count == 0) m_val = "未发现 [重扫]";
-    else if (mta_st.state == 5) m_val = "重新扫描 >";
-    else if (mta_st.state == 6) m_val = "重试 >";
-    draw_row(2, "安卓互传", m_val, k_ramp_amber);
-
-    /* Row 3 & 4: Top 2 discovered Android phone cards */
-    for (u32 i = 0; i < 2; i++) {
-        char lbl[40];
-        int ok = mta_get_dev_label(i, lbl, (int)sizeof(lbl));
-        if (ok) {
-            draw_row((int)(3 + i), lbl, "发送 >", k_ramp_amber);
-        } else {
-            draw_row((int)(3 + i), i == 0 ? "附近手机 #1" : "附近手机 #2", "---", k_ramp_grey);
-        }
-    }
+    draw_row(2, "HDMI 分辨率", hdmi_resolution==1 ? "1080P" :
+             hdmi_resolution==2 ? "720P" : "自动", k_ramp_amber);
 
     /* Row 5: BACK + live Wi-Fi status / 1-tap OFF */
     const char *w_val = (wst == 2) ? "WI-FI 开启 [关闭]" :
@@ -734,6 +733,7 @@ static void draw_settings_pane(void) {
 
 #if LUT_TNCS == 59
 #include "ratio_menu.inc"
+#include "settings_menu.inc"
 #endif
 static void ext_osd_draw_cb(u32 arg) {
     menu_queued=0;
@@ -746,6 +746,12 @@ static void ext_osd_draw_cb(u32 arg) {
     if(ratio_page()) {
         ratio_draw(menu_fb());FW_OSD_FLUSH(0,4);return;
     }
+    if(!g_panel_open && !g_need_full_restore && settings_list(AUTHOR_MENU_TAB,AUTHOR_MENU_SUB)) {
+        if(!MENU_MOVING && menu_fb()) {
+            settings_indicators(AUTHOR_MENU_SUB);FW_OSD_FLUSH(0,4);
+        }
+        return;
+    }
 #endif
     if (g_need_full_restore && !g_panel_open) {
         g_need_full_restore = 0u;
@@ -755,9 +761,11 @@ static void ext_osd_draw_cb(u32 arg) {
             AUTHOR_OSD_FB = (u32)fb;
         }
         AUTHOR_DRAW_0B00_FULL();
+#if LUT_TNCS != 59
         if (AUTHOR_MENU_SUB == SUB_BASIC_SETTINGS)
             draw_settings_entry();
-        else if (AUTHOR_MENU_SUB == SUB_CONN_SETTINGS)
+#endif
+        if (AUTHOR_MENU_SUB == SUB_CONN_SETTINGS)
             draw_conn_wifi_row();
         FW_OSD_FLUSH(0u, 4u);
         return;
@@ -766,9 +774,11 @@ static void ext_osd_draw_cb(u32 arg) {
         g_need_full_restore = 0u;
         draw_settings_pane();
         FW_OSD_FLUSH(0u, 4u);
+#if LUT_TNCS != 59
     } else if (AUTHOR_MENU_SUB == SUB_BASIC_SETTINGS) {
         draw_settings_entry();
         FW_OSD_FLUSH(0u, 4u);
+#endif
     } else if (AUTHOR_MENU_SUB == SUB_CONN_SETTINGS) {
         draw_conn_wifi_row();
         FW_OSD_FLUSH(0u, 4u);
@@ -799,10 +809,15 @@ static int ext_read_touch_xy(const u32 *msg, int *ox, int *oy) {
 }
 
 static int in_btn(int x, int y) {
+#if LUT_TNCS == 59
+    return x>=PANE_X && x<ENTRY_RIGHT && (u32)y<SCREEN_H &&
+           (AUTHOR_MENU_SUB ? settings_row(y)>=4 : y>=400);
+#else
 #ifdef LUT_PAGE
     if (x >= 560 && x < SCREEN_W && (u32)y < HDR_H) return 1;
 #endif
     return (x >= BTN_X && x < BTN_X + BTN_W && y >= BTN_Y && y < SCREEN_H);
+#endif
 }
 
 static void close_pane_and_restore(void) {
@@ -816,9 +831,27 @@ static void open_settings_pane(u32 panel) {
     request_redraw();
 }
 
+#if LUT_TNCS == 59
+static void settings_step(int forward) {
+    /* Gesture-only input: no interactive drag was started by v149. */
+    ((fn_void_t)0x14b544u)();
+    ((void (*)(u32))0x15f37b8u)(0);
+    u32 sub=AUTHOR_MENU_SUB;
+    if(!forward || !sub)
+        ((void (*)(u32,u32))0x15edac5u)(!sub && !forward ? 4 : 5,forward ? SUB_BASIC_SETTINGS : 0);
+}
+#endif
+
 static void handle_settings_click(int x, int y) {
     if (!g_panel_open) {
+#if LUT_TNCS == 59
+        if(!AUTHOR_MENU_SUB)open_settings_pane(1);
+        else if(settings_row(y)==4)open_settings_pane(2);
+        else if(settings_row(y)==6) {assist_toggle();request_redraw();}
+        else if(preview_ready) {preview_on=!preview_on;preview_delta=0;request_redraw();}
+#else
         if (in_btn(x, y)) open_settings_pane(y < HDR_H ? 3u : y < BTN_Y + BTN_H ? 1u : 2u);
+#endif
         return;
     }
 
@@ -829,7 +862,7 @@ static void handle_settings_click(int x, int y) {
         return;
     }
     int row = (y - HDR_H) / ROW_H;
-#ifdef LUT_PAGE
+#if defined(LUT_PAGE) && LUT_TNCS != 59
     if (g_panel_open == 3u) {
         if (row == 5) close_pane_and_restore();
         if (row == 0 && preview_ready) {
@@ -837,13 +870,6 @@ static void handle_settings_click(int x, int y) {
             preview_delta = 0;
             request_redraw();
         }
-#if LUT_TNCS == 59
-        if (row == 1) {
-            assist_on = !assist_on;
-            if (!assist_on) assist_key(1);
-            request_redraw();
-        }
-#endif
         return;
     }
 #endif
@@ -876,25 +902,8 @@ static void handle_settings_click(int x, int y) {
         dev_log_end(1);
         request_redraw();
     } else if (row == 2) {
-        if (mta_st.state >= 1 && mta_st.state <= 4) {
-            dev_log_line("UI", "MTA_STOP", 1);
-            mta_stop();
-        } else {
-            dev_log_line("UI", "MTA_SCAN", 1);
-            dev_wifi_force_stop();
-            mta_start_scan();
-        }
+        hdmi_resolution=(hdmi_resolution+1)%3;
         request_redraw();
-    } else if (row == 3 || row == 4) {
-        u32 idx = (u32)(row - 3);
-        char tmp[8];
-        if (mta_get_dev_label(idx, tmp, (int)sizeof(tmp))) {
-            dev_log_begin("UI");
-            dev_log_str("MTA_SEND dev="); dev_log_u32(idx);
-            dev_log_end(1);
-            mta_start_send_dev(0u, idx);
-            request_redraw();
-        }
     } else if (row == 5) {
         if (x >= 440 && m1_wifi_state() > 0) {
             dev_wifi_force_stop();
@@ -931,12 +940,16 @@ static void read_current_playback_photo(void) {
 static void clear_pb_overlay(void) {
     FW_OSD_FLUSH(1u, 0xFu);
     g_draw_fb = pb_fb();
-    ext_fill_rect(0, 0, SCREEN_W, SCREEN_H, C_TRANS);
+    if (g_draw_fb) ext_fill_rect(0, 0, SCREEN_W, SCREEN_H, C_TRANS);
     g_draw_fb = 0;
     FW_OSD_FLUSH(0u, 0xFu);
 }
 
-static void draw_pb_chooser(void) {
+#ifdef SHARE_END
+#include "share_menu.inc"
+#endif
+
+static int begin_pb_draw(void) {
     AUTHOR_PB_OSD_PREP();
     FW_OSD_FLUSH(1u, 0xFu);
     FW_OSD_PLANE_SHOW(2u, 0u);
@@ -944,6 +957,13 @@ static void draw_pb_chooser(void) {
     FW_OSD_PLANE_SHOW(4u, 0u);
     FW_OSD_PLANE_SHOW(1u, 2u);
     g_draw_fb = pb_fb();
+    if (g_draw_fb) return 1;
+    FW_OSD_FLUSH(0u,0xFu);
+    return 0;
+}
+
+static void draw_pb_chooser(void) {
+    if (!begin_pb_draw()) return;
     ext_fill_rect(0, 0, SCREEN_W, 276, C_TRANS);
     ext_fill_rect(0, 276, SCREEN_W, SCREEN_H - 276, C_BG_RIGHT);
     ext_fill_rect(0, 276, SCREEN_W, 2, C_LINE);
@@ -951,13 +971,19 @@ static void draw_pb_chooser(void) {
     if (g_pb_photo_name[0])
         ext_draw_utf8(200, 294, g_pb_photo_name, k_ramp_amber, SCREEN_W - 24);
 
-    /* 3 button cards: 隔空投送 | 安卓互传 | 取消 */
+#ifdef SHARE_END
+    share_button(20,350,190,90,"隔空投送",k_ramp_amber);
+    share_button(222,350,188,90,"安卓互传",k_ramp_amber);
+    share_button(422,350,132,90,"多选",k_ramp_amber);
+    share_button(566,350,134,90,"取消",k_ramp_white);
+#else
     ext_fill_rect(30, 350, 225, 90, C_HDR_BG);
     ext_draw_utf8(92, 382, "隔空投送", k_ramp_amber, 250);
     ext_fill_rect(275, 350, 225, 90, C_HDR_BG);
     ext_draw_utf8(337, 382, "安卓互传", k_ramp_amber, 495);
     ext_fill_rect(520, 350, 170, 90, C_HDR_BG);
     ext_draw_utf8(578, 382, "取消", k_ramp_white, 685);
+#endif
     g_draw_fb = 0;
     FW_OSD_FLUSH(0u, 0xFu);
 }
@@ -972,27 +998,31 @@ static u32 mta_pct(void) {
 }
 
 static void draw_pb_mta_picker(void) {
+    if (!begin_pb_draw()) return;
     g_drawn_mta_st = mta_st.state;
     g_drawn_devs = mta_st.dev_count;
     u32 pct = mta_pct();
     g_drawn_pct = pct;
-    AUTHOR_PB_OSD_PREP();
-    FW_OSD_FLUSH(1u, 0xFu);
-    FW_OSD_PLANE_SHOW(2u, 0u);
-    FW_OSD_PLANE_SHOW(3u, 0u);
-    FW_OSD_PLANE_SHOW(4u, 0u);
-    FW_OSD_PLANE_SHOW(1u, 2u);
-    g_draw_fb = pb_fb();
+#ifdef SHARE_END
+    g_drawn_requested = mta_requested();
+#endif
     ext_fill_rect(0, 0, SCREEN_W, SCREEN_H, C_BG_RIGHT);
     ext_fill_rect(0, 0, SCREEN_W, 56, C_HDR_BG);
     ext_fill_rect(0, 56, SCREEN_W, 2, C_LINE);
     ext_draw_utf8(28, 16, "安卓互传", k_ramp_white, 200);
+#ifdef SHARE_END
+    if (PICK->count) share_count(200,16);
+    else
+#endif
     if (g_pb_photo_name[0])
         ext_draw_utf8(150, 16, g_pb_photo_name, k_ramp_amber, SCREEN_W - 24);
 
     const char *st_txt = "扫描设备 >";
     if (mta_st.state == 1u) st_txt = "扫描中 [停止]";
     else if (mta_st.state >= 2u && mta_st.state <= 3u) st_txt = "连接中 [停止]";
+#ifdef SHARE_END
+    else if (mta_st.state == 4u && !g_drawn_requested) st_txt = "连接中 [停止]";
+#endif
     else if (mta_st.state == 4u) st_txt = "发送中 [停止]";
     else if (mta_st.state == 5u && mta_st.mta_count == 0u) st_txt = "未发现 [重扫]";
     ext_draw_utf8(28, 74, "选择手机", k_ramp_white, 260);
@@ -1040,17 +1070,35 @@ static void draw_pb_mta_picker(void) {
         const char *hint = "安卓互传";
         if (mta_st.state == 1u) hint = "扫描中";
         else if (mta_st.state == 2u || mta_st.state == 3u) hint = "连接中";
+#ifdef SHARE_END
+        else if (mta_st.state == 4u && !g_drawn_requested) hint = "连接中";
+#endif
         else if (mta_st.state == 4u) hint = "等待接收";
-        else if (mta_st.state == 6u) hint = "重试 >";
+        else if (mta_st.state == 6u) {
+#ifdef SHARE_END
+            hint = mta_retry_target()<mta_st.dev_count ? "重试 >" : "重扫 >";
+#else
+            hint = "重试 >";
+#endif
+        }
         int hw = ext_measure_utf8(hint);
         int hx = 30 + (660 - hw) / 2;
         ext_draw_utf8(hx, 316, hint, k_ramp_amber, 680);
     }
 
+#ifdef SHARE_END
+    if (PICK->count) {
+        share_button(24,400,214,62,"重扫",k_ramp_amber);
+        share_button(252,400,214,62,"重选",k_ramp_white);
+        share_button(480,400,214,62,"关闭",k_ramp_white);
+    } else
+#endif
+    {
     ext_fill_rect(30, 400, 310, 62, C_HDR_BG);
     ext_draw_utf8(158, 419, "重扫", k_ramp_amber, 330);
     ext_fill_rect(380, 400, 310, 62, C_HDR_BG);
     ext_draw_utf8(508, 419, "关闭", k_ramp_white, 680);
+    }
     g_draw_fb = 0;
     FW_OSD_FLUSH(0u, 0xFu);
 }
@@ -1069,6 +1117,10 @@ static int pb_read_touch_xy(const u32 *msg, int *ox, int *oy) {
 
 /* Native 4-callback hooks for author's Page 0x4004 (AirDrop swipe-up entry) */
 void ext_4004_enter(void) {
+#ifdef SHARE_END
+    PICK->count=0;
+    PICK->epoch++;
+#endif
     read_current_playback_photo();
     g_pb_mode = 1u;
     g_pb_mode_t0 = now_ms();
@@ -1086,15 +1138,30 @@ void ext_4004_draw(u32 arg) {
         return;
     }
     g_pb_airdrop_arg = arg;
-    if (g_pb_mode == 0u) {
-        read_current_playback_photo();
-        g_pb_mode = 1u;
+#ifdef SHARE_END
+    if (g_pb_mode==4 && begin_pb_draw()) {
+        share_draw();
+        g_draw_fb=0;
+        FW_OSD_FLUSH(0u,0xFu);
     }
+#endif
     if (g_pb_mode == 1u) {
         draw_pb_chooser();
     } else if (g_pb_mode == 2u) {
         draw_pb_mta_picker();
     }
+}
+
+static void pb_send(u32 idx) {
+#ifdef SHARE_END
+    if (PICK->count) {
+        mta_start_batch(idx,PICK->selected,PICK->count);
+        return;
+    }
+#endif
+    if (!g_pb_photo_name[0]) return;
+    mta_set_target_file(g_pb_photo_path);
+    mta_start_send_dev(0u,idx);
 }
 
 void ext_4004_msg(u32 ctx, const u32 *msg) {
@@ -1104,6 +1171,9 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
     }
     if (!msg) return;
     u32 id = msg[2];
+#ifdef SHARE_END
+    if (g_pb_mode==4 && share_gesture(id,msg)) return;
+#endif
     if (id == 0x10054u || id == 0x10055u) {
         if (g_pb_mode == 2u)
             mta_close_session();
@@ -1115,6 +1185,7 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
     }
     if (id == 0x400D0u) {
         int x = 0, y = 0;
+        g_pb_down = 0;
         if (pb_read_touch_xy(msg, &x, &y)) {
             g_pb_down = 1u;
             g_pb_down_x = x;
@@ -1124,6 +1195,9 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
     }
     if (id == 0x400D1u) {
         AUTHOR_TOUCH_UP_ACK();
+#ifdef SHARE_END
+        if (g_pb_down==2) { g_pb_down=0; return; }
+#endif
         int x = 0, y = 0;
         if (!pb_read_touch_xy(msg, &x, &y) || (x == 0 && y == 0)) {
             if (g_pb_down) {
@@ -1131,6 +1205,14 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
                 y = g_pb_down_y;
             }
         }
+#ifdef SHARE_END
+        if (g_pb_mode==4) {
+            int tap=g_pb_down && (u32)(x-g_pb_down_x+32)<=64 && (u32)(y-g_pb_down_y+32)<=64;
+            g_pb_down=0;
+            if (tap) share_tap(g_pb_down_x,g_pb_down_y);
+            return;
+        }
+#endif
         g_pb_down = 0u;
         if ((u32)(now_ms() - g_pb_mode_t0) < 250u) return;
         dev_log_begin("PB");
@@ -1139,7 +1221,18 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
         dev_log_str(" y="); dev_log_s32(y);
         dev_log_end(1);
         if (g_pb_mode == 1u && y >= 340 && y <= 460) {
+#ifdef SHARE_END
+            if (x>=416 && x<560) {
+                g_pb_mode=4;
+                g_pb_mode_t0=now_ms();
+                share_open();
+                request_pb_redraw();
+                return;
+            }
+            if (x>=20 && x<216) {
+#else
             if (x >= 20 && x <= 260) {
+#endif
                 dev_wifi_force_stop();
                 clear_pb_overlay();
                 g_pb_mode = 3u;
@@ -1151,14 +1244,15 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
                 q[1] = g_pb_airdrop_arg;
                 q[2] = 0u;
                 osd_request(q);
-            } else if (x >= 270 && x <= 505) {
+            } else if (x >= 216 && x <= 505) {
+#ifndef SHARE_END
                 dev_wifi_force_stop();
+#endif
                 g_pb_mode = 2u;
                 g_pb_mode_t0 = now_ms();
                 dev_log_begin("PB");
                 dev_log_str("-> MTA photo="); dev_log_sstr(g_pb_photo_path, 48u);
                 dev_log_end(1);
-                mta_set_target_file(g_pb_photo_path);
                 mta_start_scan();
                 request_pb_redraw();
             } else if (x >= 515 && x <= 700) {
@@ -1171,31 +1265,53 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
                 if (mta_st.state >= 1u && mta_st.state <= 4u)
                     mta_stop();
                 else
+#ifdef SHARE_END
+                    mta_scan_full();
+#else
                     mta_start_scan();
+#endif
                 request_pb_redraw();
             } else if (y >= 124 && y < 264) {
                 u32 idx = (u32)((y - 124) / 70);
                 char tmp[8];
                 if (mta_st.state < 1u || mta_st.state > 4u) {
                     if (mta_get_dev_label(idx, tmp, (int)sizeof(tmp))) {
+#ifndef SHARE_END
                         g_pb_last_dev = idx;
-                        mta_set_target_file(g_pb_photo_path);
-                        mta_start_send_dev(0u, idx);
+#endif
+                        pb_send(idx);
                         request_pb_redraw();
                     }
                 }
             } else if (y >= 290 && y < 370) {
                 if (mta_st.state == 6u) {
-                    mta_set_target_file(g_pb_photo_path);
-                    mta_start_send_dev(0u, g_pb_last_dev);
+#ifdef SHARE_END
+                    u32 target=mta_retry_target();
+                    if (target<mta_st.dev_count) pb_send(target);
+                    else mta_scan_full();
+#else
+                    pb_send(g_pb_last_dev);
+#endif
                     request_pb_redraw();
                 }
             } else if (y >= 400 && y <= 470) {
+#ifdef SHARE_END
+                if (PICK->count && x>=244 && x<474) {
+                    mta_close_session();
+                    g_pb_mode=4;
+                    share_page(0);
+                    request_pb_redraw();
+                } else
+#endif
                 if (x < 360) {
                     if (mta_st.state >= 1u && mta_st.state <= 4u)
                         mta_stop();
+#ifdef SHARE_END
+                    mta_scan_full();
+#else
                     dev_wifi_force_stop();
                     mta_start_scan();
+#endif
                     request_pb_redraw();
                 } else {
                     mta_close_session();
@@ -1210,6 +1326,10 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
 }
 
 void ext_4004_exit(void) {
+#ifdef SHARE_END
+    PICK->epoch++;
+    PICK->count=0;
+#endif
     pb_queued=0;
     if (g_pb_mode == 3u) {
         AUTHOR_4004_EXIT();
@@ -1276,8 +1396,14 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
         u32 sub = AUTHOR_MENU_SUB;
 #if LUT_TNCS == 59
         if(ratio_page() && ratio_touch(msg))goto handled;
-#endif
+        if (g_panel_open || settings_list(AUTHOR_MENU_TAB,sub)) {
+            if(!g_panel_open && MENU_MOVING && id-0x400d0u<12u) {
+                g_down_x=g_down_in_ext=0;
+                goto pass;
+            }
+#else
         if (g_panel_open || sub == SUB_BASIC_SETTINGS) {
+#endif
             if (g_panel_open && (id == 0x10054u || id == 0x10055u)) {
                 dev_log_begin("UI");
                 dev_log_str("CIRCLE_KEY id="); dev_log_hex(id);
@@ -1294,6 +1420,9 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
                     g_down_y = y;
                     if (g_panel_open ? x >= PANE_X : in_btn(x, y)) {
                         g_down_in_ext = 1u;
+#if LUT_TNCS == 59
+                        if(!g_panel_open)goto pass; /* allow the native drag recognizer */
+#endif
                         goto handled;
                     }
                     /* Tapping left sidebar switches category tab immediately */
@@ -1302,13 +1431,26 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
             } else if (id == 0x400D1u) {
                 int x = g_down_x, y = g_down_y;
                 g_down_x = 0;
+#if LUT_TNCS == 59
+                if (x>=PANE_X && g_down_in_ext!=2 && !g_panel_open) {
+                    int rx,ry;
+                    if(ext_read_touch_xy(msg,&rx,&ry) && rx>=PANE_X && (u32)ry<SCREEN_H &&
+                       (ry-y>=80 || y-ry>=60) && (u32)(rx-x+120)<=240) {
+                        g_down_in_ext=0;
+                        settings_step(ry<y);goto handled;
+                    }
+                }
+#endif
                 if (g_down_in_ext) {
                     int rx = 0, ry = 0;
                     u32 down = g_down_in_ext;
                     g_down_in_ext = 0u;
                     if (down == 2) goto handled; /* swipe already changed pages */
                     if (ext_read_touch_xy(msg, &rx, &ry) && (rx != 0 || ry != 0)) {
-#ifdef LUT_PAGE
+#if LUT_TNCS == 59
+                        if(!g_panel_open && (!in_btn(rx,ry) || (sub && settings_row(y)!=settings_row(ry))))goto handled;
+#endif
+#if defined(LUT_PAGE) && LUT_TNCS != 59
                         if (!g_panel_open && y-ry >= 60) { open_settings_pane(3); goto handled; }
                         if (g_panel_open == 3 && ry-y >= 60) { close_pane_and_restore(); goto handled; }
 #endif
@@ -1320,7 +1462,16 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
                 g_set_draw_countdown = 3u;
             } else if (id >= 0x400D2u && id <= 0x400DBu) {
                 int x = 0, y = 0;
-#ifdef LUT_PAGE
+#if LUT_TNCS == 59
+                if(!g_panel_open && g_down_x>=PANE_X && id-0x400D6u<2u) {
+                    if(g_down_in_ext!=2) {
+                        g_down_in_ext=2;
+                        settings_step(id==0x400D6u);
+                    }
+                    goto handled;
+                }
+                if(!g_panel_open)goto pass;
+#elif defined(LUT_PAGE)
                 if (g_down_x >= PANE_X && g_down_in_ext != 2 &&
                     ((!g_panel_open && id == 0x400D6u) || (g_panel_open == 3 && id-0x400D6u<4u))) {
                     g_down_in_ext = 2;
@@ -1351,6 +1502,9 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
             g_set_draw_countdown = 2u;
         }
     }
+#if LUT_TNCS == 59
+pass:
+#endif
     if (g_orig_global_msg)
         return ((fn_global_msg_t)g_orig_global_msg)(ctx, msg);
     return 1u;
@@ -1412,6 +1566,12 @@ void ext_tick(void) {
     ensure_dynamic_hooks();
     if (MEM32(0xC14E1250u) == 0xFFFFFFFFu) MEM32(0xC14E1250u) = 0u;
     mta_tick(restarted);
+#ifdef SHARE_END
+    if (g_pb_mode==4) {
+        share_tick();
+        if (PICK->published==PICK->epoch && PICK->ready!=PICK->drawn) request_pb_redraw();
+    }
+#endif
 
     if (g_pb_mode == 2u) {
         u32 paddr = PAGE_NOW;
@@ -1419,6 +1579,9 @@ void ext_tick(void) {
         if (pid != g_pb_last_pid ||
             mta_st.state != g_drawn_mta_st ||
             mta_st.dev_count != g_drawn_devs ||
+#ifdef SHARE_END
+            (mta_st.state == 4u && mta_requested() != g_drawn_requested) ||
+#endif
             (mta_st.state == 4u && mta_pct() != g_drawn_pct)) {
             g_pb_last_pid = pid;
             request_pb_redraw();
@@ -1430,7 +1593,7 @@ void ext_tick(void) {
         u32 tab = AUTHOR_MENU_TAB;
         u32 sub = AUTHOR_MENU_SUB;
         if (!g_in_settings || tab != g_last_tab || sub != g_last_sub) {
-            if (g_in_settings && sub != g_last_sub && g_panel_open) {
+            if (g_in_settings && (sub != g_last_sub || tab != g_last_tab) && g_panel_open) {
                 g_panel_open = 0u;
                 g_down_x = g_down_in_ext = 0;
             }
@@ -1451,24 +1614,25 @@ void ext_tick(void) {
             return;
         }
         ratio_reset();
+        if (!g_panel_open && settings_list(tab,sub)) {
+            if(fb && !MENU_MOVING && since>=120 &&
+               (fb[(sub?360:120)*720+705]!=MENU_MARK ||
+                (sub && ((preview_ready && fb[377*720+(preview_on?677:635)]!=0xdb) ||
+                         fb[445*720+(assist_on?677:635)]!=0xdb))))request_redraw();
+            return;
+        }
 #endif
         if (g_panel_open) {
             int wiped = (fb && fb[30 * SCREEN_W + PANE_X + 4] != C_HDR_BG);
-#ifdef LUT_PAGE
+#if defined(LUT_PAGE) && LUT_TNCS != 59
             /* The native first page uses the same header colour. */
             if (g_panel_open == 3 && fb && preview_ready)
                 wiped |= fb[94 * SCREEN_W + (preview_on ? 677 : 635)] != 0xdb;
-#if LUT_TNCS == 59
-            if (g_panel_open == 3 && fb)
-                wiped |= fb[(94+ROW_H) * SCREEN_W + (assist_on ? 677 : 635)] != 0xdb;
 #endif
-#endif
-            if ((wiped && since >= 200u) ||
-                mta_st.state != g_drawn_mta_st ||
-                mta_st.dev_count != g_drawn_devs ||
-                wst_now != g_drawn_wst) {
+            if ((wiped && since >= 200u) || wst_now != g_drawn_wst) {
                 request_redraw();
             }
+#if LUT_TNCS != 59
         } else if (sub == SUB_BASIC_SETTINGS) {
             int wiped = (fb && (fb[(BTN_Y + BTN_H - 2) * SCREEN_W + TEXT_X + 10] != C_DIV_SUB ||
                                 fb[(SCREEN_H - 2) * SCREEN_W + TEXT_X + 10] != C_DIV_SUB));
@@ -1478,6 +1642,7 @@ void ext_tick(void) {
             } else if (wiped && since >= 200u) {
                 request_redraw();
             }
+#endif
         } else if (sub == SUB_CONN_SETTINGS) {
             int wiped = (fb && fb[410 * SCREEN_W + TEXT_X + 10] != C_DIV_SUB);
             if (g_set_draw_countdown > 0u) {
@@ -1666,6 +1831,9 @@ static void patch_br(u32 addr, u32 old_w, u32 op, u32 dst) {
 volatile u32 stock_state;
 #endif
 __attribute__((used,noinline)) void lut_bss_begin(u32 admission) {
+#ifdef SHARE_END
+    PICK->busy=PICK->epoch=PICK->published=PICK->count=0;
+#endif
 #ifdef LUT_GRADE
     /* The adapter lives outside EXT_BSS, directly before ADRP. */
     for (volatile u32 *p = (volatile u32 *)0x4164f800u; p < (volatile u32 *)0x4164ff00u; p++)
@@ -1747,6 +1915,7 @@ void ext_begin(void) {
         MEM32(VIEW+0x150CA4u)==0x03A01C0Au) {
         patch_br(0x150D30u,0xE3A00000u,B_OP,(u32)hdmi_remove_v);
         patch_br(0x150CA4u,0x03A01C0Au,0x0A000000u,(u32)hdmi_route_v);
+        patch_br(0x344D8u,0xEBFFFFADu,BL_OP,(u32)hdmi_choose);
     }
     patch_br(0x1639ECu, OLD_WIFI_STOP,   B_OP,    (u32)wifi_stop_v);
     patch_br(0x185F00u, OLD_1D00_WSESS,  BL_OP,   (u32)dev_wifi_sess_guard);

@@ -305,10 +305,11 @@ int mta_ws_recv_text(mta_tls_conn *tls, char *buf, size_t cap, int *is_close) {
             return 0;
         }
         if (opcode == 0x09) { /* Ping -> Pong */
-            ws_send_frame(tls, 0x0A, (const uint8_t *)buf, len);
-            continue;
+            /* One input frame per job: the phone can wait for a user tap
+             * after pinging, while its download opens on another socket. */
+            return ws_send_frame(tls, 0x0A, (const uint8_t *)buf, len);
         }
-        if (opcode == 0x0A) continue; /* Pong */
+        if (opcode == 0x0A) return 0; /* Pong */
         return (int)len;
     }
 }
@@ -401,23 +402,15 @@ int mta_http_send_zip(mta_tls_conn *tls,
                       void *file_ctx, mta_file_read_fn read_fn,
                       mta_progress_fn progress_fn,
                       uint8_t *scratch, int scratch_size) {
-    /* Pass 1: compute exact CRC32 and Content-Length for Android ZipInputStream compatibility */
+    /* STORE sizes determine Content-Length without reading any payload. */
+    if (file_count<=0 || file_count>65535 || scratch_size<=0) return -2;
     uint32_t total_bytes = 0, total_zip = 22u;
     for (int i = 0; i < file_count; i++) {
         uint16_t nlen = (uint16_t)mta_strlen(files[i].name);
-        uint32_t crc = 0xFFFFFFFFu;
-        uint32_t pos = 0;
-        while (pos < files[i].size) {
-            uint32_t rem = files[i].size - pos;
-            int ask = (rem > (uint32_t)scratch_size) ? scratch_size : (int)rem;
-            int got = read_fn(file_ctx, i, pos, scratch, ask);
-            if (got <= 0) return -2;
-            crc = mta_crc32_update(crc, scratch, (size_t)got);
-            pos += (uint32_t)got;
-        }
-        files[i].crc32 = mta_crc32_final(crc);
+        uint32_t overhead=76u+2u*nlen;
+        if (overhead>0xffffffffu-total_zip || files[i].size>0xffffffffu-total_zip-overhead) return -2;
         total_bytes += files[i].size;
-        total_zip += (30u + nlen + files[i].size) + (46u + nlen);
+        total_zip += overhead+files[i].size;
     }
 
     char hdr[160];
@@ -432,11 +425,22 @@ int mta_http_send_zip(mta_tls_conn *tls,
     if (mta_tls_write(tls, (const uint8_t *)hdr, (int)hp) < 0)
         return -1;
 
-    /* Pass 2: stream Local File Header (flags=0x0000, CRC32 & size filled) + raw file bytes */
+    /* Android ZipInputStream requires CRC before each STORE entry, not
+     * before the whole batch. Send the first photo while the rest wait. */
     uint32_t sent_bytes = 0;
     uint32_t zip_off = 0;
     for (int i = 0; i < file_count; i++) {
         uint16_t nlen = (uint16_t)mta_strlen(files[i].name);
+        uint32_t crc=0xffffffffu;
+        for (uint32_t off=0;off<files[i].size;) {
+            uint32_t rem=files[i].size-off;
+            int ask=rem>(uint32_t)scratch_size ? scratch_size : (int)rem;
+            int got=read_fn(file_ctx,i,off,scratch,ask);
+            if (got<=0 || got>ask) return -2;
+            crc=mta_crc32_update(crc,scratch,(size_t)got);
+            off+=(uint32_t)got;
+        }
+        files[i].crc32=mta_crc32_final(crc);
         uint8_t lfh[30];
         mta_memset(lfh, 0, sizeof(lfh));
         put_le32(lfh + 0,  0x04034B50u); /* Local file header */
@@ -457,7 +461,7 @@ int mta_http_send_zip(mta_tls_conn *tls,
             uint32_t rem = files[i].size - pos;
             int ask = (rem > (uint32_t)scratch_size) ? scratch_size : (int)rem;
             int got = read_fn(file_ctx, i, pos, scratch, ask);
-            if (got <= 0) return -2;
+            if (got <= 0 || got>ask) return -2;
             if (mta_tls_write(tls, scratch, got) < 0) return -3;
             pos += (uint32_t)got;
             sent_bytes += (uint32_t)got;

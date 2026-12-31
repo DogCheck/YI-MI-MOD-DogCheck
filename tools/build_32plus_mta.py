@@ -121,12 +121,12 @@ def main(lut=None):
     orig_main = orig[:orig_adrp_off]
     orig_adrp = orig[orig_adrp_off:]
     assert EXT_BASE == PLUS_LOW + orig_adrp_off, "EXT_BASE must immediately follow orig_main"
-    # V59: reclaim the last two retired v149 DMA tables after the sound
-    # relocation. Keep both the original copy count and the ADRP offset.
+    # V60 on TNCS 59: split retired v149 tables between file-task scratch,
+    # the picker cache and code. Preserve the module copy count and ADRP.
     start = EXT_BASE
     if getattr(lut,'version',None)==59:
-        start -= 0x4000
-        assert start >= 0x16225dc and not any(orig_main[0x585dc:])
+        start -= 0x8000
+        assert start == 0x162a600 and not any(orig_main[0x585dc:])
         orig_main = orig_main[:start-PLUS_LOW]
 
     defines = dict(
@@ -154,7 +154,8 @@ def main(lut=None):
             if getattr(lut,'tncs',False):
                 defines['LUT_TNCS']=str(lut.version)
                 if lut.version==59:
-                    src.extend(ROOT+'src/mta/'+name for name in ('lut_history.c','ratio.c'))
+                    defines['SHARE_END']='%#xu'%(0x40000000+start)
+                    src.extend(ROOT+'src/mta/'+name for name in ('lut_history.c','ratio.c','share_picker.c','tjpgd.c'))
             else:
                 defines['LUT_ISP_V1']='1'
             defines['ISP_CODE']='%#xu'%lut.isp.base

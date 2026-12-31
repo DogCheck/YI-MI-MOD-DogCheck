@@ -10,12 +10,69 @@ import f2image, look_data
 ISP_V1='ea24c1f97a845f4d9ab1653b86ba766cec9e4e0c541863928dcf1ebb957d0e6c'
 ISP_V13='00e12a3c58a0fd3708497db86499a96dbffd51315eb3f39bc201015859d8a6e7'
 
+def build_builtin_profiles():
+    # Menu identity only. Both ISP banks use the camera's own monochrome data.
+    mask=','.join(map(str,name_mask('高反差黑白',1)))
+    (Path(b.OUT)/'lut_builtin.h').write_text(
+        'static const struct profile builtin[]={\n'
+        '{.mode=38,.key=0x5742314d,.label={%s}}\n};\n' % mask,encoding='ascii')
+
+def build_settings_font(image):
+    """Rasterize the four extra rows with v149's ND1 style, scale and ink ramp."""
+    import m1codec, nd1res
+    from PIL import Image
+    nd=bytes(m1codec.Firmware(image.read_bytes()).rec('ND1').body)
+    slots=nd1res.fonts(nd,'CHS')[2]
+    start=0x160f2a6-b.PLUS_LOW
+    ramp=(Path(b.ORIG_DIR)/'M1PLUS.BIN').read_bytes()[start:start+182]
+    font=os.getenv('M1_FONT','C:/Windows/Fonts/msyhl.ttc')
+    rows=('扩展功能','软件峰值','实时预览','半按对焦灯常亮')
+    data=bytearray()
+    offsets=[]
+    for text in rows:
+        offsets.append(len(data))
+        # A 25-pixel cell includes the native one-pixel space. Resample the
+        # complete string so the pitch keeps its fractional part at 5:4.
+        src=Image.new('L',(25*len(text),24))
+        for i,ch in enumerate(text):
+            if ch in slots:
+                g=nd1res.glyph(nd,'CHS',slots[ch]);h,w,px=g.h,g.w,g.px
+            else:
+                h,w,px=nd1res.draw_glyph(nd,'CHS',2,ch,font)
+            if (w,h)!=(24,24):raise ValueError(f'Unexpected menu glyph {ch}: {w}x{h}')
+            ink=bytes(ramp[v-38] if 38<=v<=219 else 0 for v in px)
+            src.paste(Image.frombytes('L',(w,h),ink),(25*i,0))
+        width=(len(text)*125+3)//4
+        dst=src.resize((width,30),Image.Resampling.BILINEAR)
+        # Four pixels per byte. Reserve the rare 0xCx patterns for blank
+        # runs (1..15 groups), and 0xC0 for escaped literal 0xCx bytes.
+        padded=Image.new('L',((width+3)&~3,30));padded.paste(dst)
+        px=padded.point(lambda v:(v>=70)+(v>=120)+(v>=168)).tobytes()
+        data.append(padded.width//4)
+        run=0
+        for i in range(0,len(px),4):
+            v=px[i]|px[i+1]<<2|px[i+2]<<4|px[i+3]<<6
+            if not v and run<15:
+                run+=1;continue
+            if run:data.append(0xc0+run);run=0
+            if v:
+                if v&0xf0==0xc0:data.append(0xc0)
+                data.append(v)
+            else:run=1
+        if run:data.append(0xc0+run)
+    (Path(b.OUT)/'settings_font.h').write_text(
+        'static const unsigned short settings_offsets[]={%s};\n'
+        'static const u8 settings_pixels[]={%s};\n' %
+        (','.join(map(str,offsets)),','.join(map(str,data))),encoding='ascii')
+    print('Settings labels:',len(data),'bytes')
+
 def build_hud_font(version):
     # Generate the header and the in-module prefix together, outside the source tree.
     import gen_zh_font as font
     source=(Path(b.ROOT)/'src/mta/lut_page.c').read_text(encoding='utf8')
     if version == 59:
-        source += '半按对焦辅助灯常亮'+(Path(b.ROOT)/'src/mta/ratio_menu.inc').read_text(encoding='utf8')
+        for name in ('ext32plus.c','ratio_menu.inc','share_menu.inc'):
+            source += (Path(b.ROOT)/'src/mta'/name).read_text(encoding='utf8')
     font.CODEPOINTS=sorted(set(font.CODEPOINTS) | {ord(c) for c in source+'实时预览' if '\u4e00'<=c<='\u9fff'})
     font.mono=True
     Path(b.OUT).mkdir(parents=True,exist_ok=True)
@@ -101,8 +158,18 @@ class LutPage:
             self.calls={k:v for k,v in self.calls.items() if k not in (0x15da570,0x15da5c0)}
             self.entries=tuple(sorted({v[1] for v in self.calls.values()}))
             if self.version == 59:
+                build_builtin_profiles()
+                build_settings_font(tncs_image)
+                self.entries+=('settings_dirs','settings_scroll','settings_hit','settings_transition','settings_press')
+                self.calls.update({0x15f0a48:(0xebffffd8,'settings_dirs',0xeb),
+                                   0x15f0c60:(0xfa0001f5,'settings_press',0xeb),
+                                   0x15fdc38:(0xebffcb5c,'settings_dirs',0xeb),
+                                   0x15fdfa4:(0xebffca81,'settings_dirs',0xeb)})
+                self.entries+=('zoom_window','album_wheel')
+                self.calls.update({0x15daf94:(0xeb00356e,'zoom_window',0xeb),
+                                   0x15f3ca4:(0xebffd22a,'zoom_window',0xeb)})
                 self.entries+=('card_msg','card_idle','playback_stamp','playback_queue')
-                self.entries+=('ratio_shot','ratio_dev','ratio_enc','ratio_date','ratio_menu_draw')
+                self.entries+=('ratio_shot','ratio_dev','ratio_enc','ratio_date','settings_menu_draw')
                 self.calls.update({0x15da718:(0xeb001ae7,'ratio_shot',0xeb),
                                    0x15da730:(0xeb001e78,'ratio_dev',0xeb),
                                    0x15da6fc:(0xeb001b41,'ratio_date',0xeb),
@@ -159,6 +226,10 @@ class LutPage:
     def install(self,combined,o,orig):
         if hashlib.sha256(orig).hexdigest()!='99a838893d2635713c2570c36df8e3847f59fbac1080806389069c1becc501da':raise ValueError('Require original v149')
         if self.version == 59:
+            for ptr in (0x1607bbc,0x1607dd4):
+                if struct.unpack_from('<I',combined,ptr-b.PLUS_LOW)[0]!=0x1604664:
+                    raise ValueError('Unexpected v149 playback page handler')
+                struct.pack_into('<I',combined,ptr-b.PLUS_LOW,o.sym['album_wheel'])
             if struct.unpack_from('<I',combined,0x15f004c-b.PLUS_LOW)[0]!=0x15f0058:
                 raise ValueError('Unexpected v149 playback file job')
             # v149: storage (0x31) owns format and delete-all. Reset (0x32,
@@ -174,7 +245,32 @@ class LutPage:
             self.thumb_call(combined,0x15efda0,0xfd1af000,o.sym['card_idle'])
             if combined[0x160ed90-b.PLUS_LOW:0x160ed98-b.PLUS_LOW]!=bytes.fromhex('0325040135044200'):
                 raise ValueError('Unexpected aspect menu')
-            self.thumb_call(combined,0x15ed34e,0xfe83f7fc,o.sym['ratio_menu_draw'])
+            # Remove only the nested launcher. The four native detail entries
+            # still need their 0x32 parent on return from the detail screen.
+            last=0x160f66e-b.PLUS_LOW
+            if combined[last:last+4]!=bytes.fromhex('41003200'):
+                raise ValueError('Unexpected v149 settings tab')
+            combined[last:last+4]=bytes(4)
+            # Let v149 prepare, drag, commit or cancel the adjacent page. Only
+            # replace its vertical tab +/- 1 calculation (r7=tab, fp=sub).
+            site=0x15f0a90
+            off=site-b.PLUS_LOW
+            if struct.unpack_from('<4I',combined,off)!=(0xe3560001,0xe1a0b004,0x13e06000,0xe08a7006):
+                raise ValueError('Unexpected v149 vertical scroll target')
+            delta=o.sym['settings_scroll']-site-12
+            if delta&3 or not 0<=delta<0x2000000:raise ValueError('Settings scroll branch range')
+            struct.pack_into('<4I',combined,off,0xe1a00006,0xeb000000|(delta>>2),0xe1a07000,0xe1a0b001)
+            self.thumb_call(combined,0x15edb92,0xeec2f010,o.sym['settings_transition'])
+            for va,word in ((0x15f6836,0xf9d5f000),(0x15f6934,0xf956f000),(0x15f6956,0xf945f000)):
+                self.thumb_call(combined,va,word,o.sym['settings_hit'])
+            draw=o.sym['settings_menu_draw']
+            for va,word in ((0x15ed34e,0xfe83f7fc),(0x15ed2a8,0xfed6f7fc),(0x15f19c0,0xfb4af7f8)):
+                self.thumb_call(combined,va,word,draw)
+            for va,word in ((0x15f0f2c,0xfaffe449),(0x15e9f1c,0xfa00004d)):
+                off=va-b.PLUS_LOW
+                if struct.unpack_from('<I',combined,off)[0]!=word:
+                    raise ValueError('Unexpected v149 settings transition')
+                struct.pack_into('<I',combined,off,0xeb000000|((draw-va-8)//4&0xffffff))
         if self.stall_trial:
             # Exactly the two V33 monitor branches. Keep the progress counters and logs.
             for va,expected in ((0x160990a,0xe0b2),(0x1609a6e,0xd800)):

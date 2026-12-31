@@ -68,12 +68,6 @@ static void ratio_draw(volatile u8 *p) {
     }
     block(p,176,60,6,8,0x97);
 }
-void ratio_menu_draw(const u32 *state,u32 flags,u32 full) {
-    if(*state==9 && (flags&7)==2 && AUTHOR_OSD_PLANE==3 && AUTHOR_OSD_FB==(u32)menu_fb() && AUTHOR_OSD_FB) {
-        ratio_draw((volatile u8 *)AUTHOR_OSD_FB);return;
-    }
-    ((void (*)(const u32 *,u32,u32))0x15ea059u)(state,flags,full);
-}
 static void key_press(char k) {
     if(k=='<'){if(cursor)cursor--;return;}
     if(k=='>'){if(cursor<length)cursor++;return;}

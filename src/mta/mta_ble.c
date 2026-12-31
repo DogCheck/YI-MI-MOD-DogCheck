@@ -480,11 +480,22 @@ int m1_ble_scan(mta_ble_dev *out, int max_devs, uint32_t duration_ms,
         diag->st2_en = st2;
     }
 
-    uint32_t steps = duration_ms / 100u;
+    /* A zero duration requests quick discovery. Still give split name/ID
+     * advertisements and other nearby phones half a second to arrive. */
+    uint32_t steps = duration_ms ? duration_ms / 100u : 40u;
+    unsigned found_at=0;
     if (!steps) steps = 1;
     for (uint32_t i = 0; i < steps; i++) {
         if (stop_flag && *stop_flag) break;
         OS_Sleep(100);
+        if (!duration_ms) {
+            if (!found_at) {
+                OS_LockStack();
+                for (int j=0;j<g_scan_cnt;j++) if (out[j].is_mta) { found_at=i+1; break; }
+                OS_UnlockStack();
+            }
+            if (found_at && i+1-found_at>=5) break;
+        }
     }
 
     /* 3. Disable LE scan */

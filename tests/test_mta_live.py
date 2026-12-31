@@ -69,6 +69,26 @@ class TestLiveTransfer(unittest.TestCase):
         c.write_bytes(sym['g_target_path'], b'\\DCIM\\604YICAM\\GONE.JPG\0')
         self.assertEqual(c.call_gui(sym['scan_latest_dcim_files'], 1), 0)
         self.assertEqual(c.r32(sym['mta_st'] + 24), 0)
+        if 'share_open' in sym:
+            # Cam has no playback display interrupts. Seed the mounted index
+            # as in sim/job.py, then use the stock lookup and file-task queue.
+            pick = 0x41624600
+            folder, name = path.split('/')[-2:]
+            c.write_bytes(0xc14038d4, folder.encode('ascii') + b'\0')
+            c.w32(0xc1409418, 1)
+            c.w32(0xc1409414, 0)
+            c.w16(0xc14c48d4, 1)
+            c.w32(0xc14093ec, 0)
+            c.w32(0xc1409408, 1)
+            c.w32(0xc14093c4, 0)
+            c.w32(0xc1700100, 0)
+            c.write_bytes(0x42b7f400, name.replace('.', '').encode('ascii')+b' '+bytes(8))
+            c.call_gui(sym['share_open'])
+            c.run(800)
+            self.assertEqual(c.r32(pick+4), 1)
+            self.assertEqual(c.r32(pick+28), 1)
+            self.assertEqual(c.r32(0xc14093c4), 0)
+            self.assertEqual(c.read_bytes(pick+312, 28).rstrip(b'\0'), path.replace('/', '\\').encode('ascii'))
         self.assertFalse(c.errors)
         print('Live:', path, len(jpeg), 'bytes, frames:', clip['n'], 'PCM:', len(clip['snd']))
         target = build.parent/'qa'/'live.jpg'

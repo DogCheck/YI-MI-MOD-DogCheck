@@ -231,13 +231,98 @@ class SoftPeak(unittest.TestCase):
         self.tap(407,96)
         self.assertEqual(self.val('ratio_choice'),0)
 
+    @unittest.skipUnless('settings_scroll' in SYMS,'V60 two-page settings')
+    def test_settings_pages(self):
+        sub,tab=0x416d5b40,0x416d6b24
+        self.put(SYMS['g_orig_global_msg'],0)
+        self.put(PAGE,0x1741000);self.put(0x1741000,0xb00);self.put(sub,0)
+        self.assertEqual(self.word(0x160f66e),0)
+        self.assertEqual([self.call(0x15edbd5,a) for a in (0x29,0x43,0x46,0x47)],[0x32]*4)
+        route=[]
+        def switch(u,pc,size,data):
+            route.append((self.reg(0),self.reg(1)))
+            self.put(sub,self.reg(1));self.service(u,pc,size,data)
+        self.u.hook_add(uc.UC_HOOK_CODE,switch,begin=0x15edac4,end=0x15edac4)
+        self.call(SYMS['ext_osd_draw_cb'],15)
+        def track():return [self.u.mem_read(MENU+y*720+705,1)[0] for y in (120,240,360)]
+        self.assertEqual(track(),[0xc6,22,22])
+        def state():return self.word(sub),self.val('g_panel_open')
+        for swipe in (True,False):
+            self.tap(610,440,(610,90),0x400d6 if swipe else None)
+            self.assertEqual(state(),(0x32,0))
+            self.call(SYMS['ext_osd_draw_cb'],15)
+            self.assertEqual(track(),[22,22,0xc6])
+            self.tap(610,30);self.tap(205,30)  # no previous/next header here
+            self.tap(622,445,(622,164),0x400d6)  # no third page or switch toggle
+            self.tap(625,410,(625,414))  # don't toggle across rows
+            self.assertEqual(state(),(0x32,0))
+            self.assertEqual((self.val('preview_on'),self.val('assist_on')),(1,0))
+            self.tap(410,94,(410,375),0x400d7 if swipe else None)
+            self.assertEqual(state(),(0,0))
+        self.assertEqual(route,[(5,0x32),(5,0)]*2)
+        self.put(0x416d6e5c,3)  # v149 owns a live drag; don't dispatch twice
+        self.tap(610,440,(610,90),0x400d6)
+        self.put(0x416d6e5c,0);self.put(tab,4)
+        self.tap(610,440);self.tap(410,352,(410,95),0x400d6)
+        self.assertEqual(len(route),4)
+        self.put(tab,5)
+        self.tap(400,150,(400,370),0x400d7)
+        self.assertEqual(route[4:],[(4,0)])
+
+    @unittest.skipUnless('settings_scroll' in SYMS,'V60 native scroll')
+    def test_settings_native_drag(self):
+        sub,tab=0x416d6b18,0x416d6b1c
+        self.put(tab,5);self.put(sub,0)
+        # Run the real v149 drag prepare/finish handlers; stub only external
+        # drawing, option enumeration and menu persistence on the test CPU.
+        for pc in (0x15e09bc,0x15ed0e0,0x15edc40,0x15f1998):
+            self.u.mem_write(pc,b'\x70\x47')
+        def pos():return self.word(tab),self.word(sub)
+        def hit(y,x=412):return self.call(SYMS['settings_hit'],x|y<<16)
+        self.assertEqual([hit(y) for y in (0,399,400,479)],[11,15,0,0])
+        for start,dir,dest in ((0,1,50),(50,2,0),(0,2,0)):
+            next_tab=4 if start==0 and dir==2 else 5
+            self.assertEqual(self.call(SYMS['settings_dirs']),2 if start else 3)
+            for commit in (0,1):
+                self.call(0x15f09f8,dir)
+                self.assertEqual((self.word(0x416d4548),self.word(0x416d454c)),(next_tab,dest))
+                self.assertEqual(pos(),(5,start))
+                self.call(0x15f17f8,commit)
+                self.assertEqual(pos(),(next_tab,dest) if commit else (5,start))
+            if dest:
+                self.assertEqual([hit(y) for y in (0,68,69,138,206,274,275,479)],[11,11,12,13,14,14,0,0])
+                self.assertEqual(hit(20,105),1)
+        self.assertEqual(self.call(SYMS['settings_dirs']),3)
+        self.put(tab,5);self.put(sub,0x47)
+        self.assertEqual(self.call(SYMS['settings_dirs']),8)
+        self.put(0x416d6b14,4)
+        self.assertEqual(self.call(SYMS['settings_dirs']),4)
+
+    @unittest.skipUnless('settings_press' in SYMS,'V60 touch feedback')
+    def test_settings_feedback(self):
+        self.assertEqual(self.word(0x15f0c60),bl(0x15f0c60,SYMS['settings_press']))
+        for i,(top,end) in enumerate(((0,69),(69,138),(138,206),(206,275))):
+            self.assertEqual(self.call(SYMS['settings_press'],11+i),22)
+            self.assertEqual([self.word(0x416d6d34+4*j) for j in range(4)],[176,top,520,end-top])
+        self.put(0x416d5b40,0x31)
+        self.call(SYMS['settings_press'],11)
+        self.assertEqual((self.word(0x416d6d38),self.word(0x416d6d40)),(60,70))
+        self.put(0x416d4554,5);self.put(0x416d6b1c,5)
+        self.put(0x15fe6c0,0xe12fff1e)  # report native effect number, no display task
+        for old,new,dir,effect in ((0,50,4,7),(50,0,8,8),(50,0x47,4,9),(0x47,50,8,10)):
+            self.put(0x416d4550,old);self.put(0x416d6b18,new);self.put(0x416d6b14,dir)
+            self.assertEqual(self.call(SYMS['settings_transition'],dir),effect)
+            self.assertEqual(self.word(0x416d6b14),1<<(effect-7))
+
     def test_settings(self):
+        flat='settings_scroll' in SYMS
+        self.put(SYMS['g_orig_global_msg'],0)
         self.put(PAGE, 0x1741000);self.put(0x1741000,0xB00)
         self.call(SYMS['ext_osd_draw_cb'],15)
         self.save_menu('entry.png')
         self.tap(400,375,end=(400,446))
         self.assertEqual(self.val('g_panel_open'),0)
-        self.tap(440,444)
+        self.tap(440,308 if flat else 444)
         self.assertEqual(self.val('g_panel_open'),2)
         self.save_menu('peak-off.png')
         self.assertEqual(self.u.mem_read(MENU+94*720+635,1)[0],0xdb)
@@ -255,52 +340,73 @@ class SoftPeak(unittest.TestCase):
         self.assertEqual((self.val('sp_color'),self.val('sp_level')),(1,3))
         self.tap(402,96);self.assertEqual(self.val('sp_on'),0)
         self.tap(220,442);self.assertEqual(self.val('g_panel_open'),0)
-        self.tap(403,375);self.assertEqual(self.val('g_panel_open'),1)
+        if flat:self.put(0x416d5b40,0)
+        self.tap(403,440 if flat else 375);self.assertEqual(self.val('g_panel_open'),1)
+        if 'hdmi_choose' in SYMS:
+            self.save_menu('r3-hdmi.png')
+            for n,expected in enumerate(((30,31),(25,26),(23,24))):
+                self.assertEqual(self.val('hdmi_resolution'),n)
+                for region,mode in enumerate(expected):
+                    self.assertEqual(self.call(SYMS['hdmi_choose'],0xffff,0,region),mode)
+                    self.assertEqual(self.call(SYMS['hdmi_choose'],8,0,region),23)
+                self.tap(513,237)
+            self.tap(472,306);self.tap(472,365)
+            self.assertEqual(self.val('hdmi_resolution'),0)
         self.tap(223,31);self.assertEqual(self.val('g_panel_open'),0)
-        self.tap(403,445);self.assertEqual(self.val('g_panel_open'),2)
+        if flat:self.put(0x416d5b40,0x32)
+        self.tap(403,308 if flat else 445);self.assertEqual(self.val('g_panel_open'),2)
         self.assertEqual((self.val('sp_color'),self.val('sp_level')),(1,3))
         self.assertEqual(self.val('dev_usb_mode'),0)
 
     @unittest.skipUnless('preview_ready' in SYMS,'exposure preview')
     def test_preview_switch(self):
+        flat='settings_scroll' in SYMS
+        self.put(SYMS['g_orig_global_msg'],0)
         installed=int(TNCS or 'stock_isp_match' in SYMS)
         self.assertEqual((self.val('preview_ready'),self.val('preview_on')),(installed,installed))
         self.put(SYMS['preview_ready'],0);self.put(SYMS['preview_on'],0)
         self.put(PAGE,0x1741000);self.put(0x1741000,0xB00)
         self.call(SYMS['ext_osd_draw_cb'],15)
-        self.tap(620,30)
-        self.assertEqual(self.val('g_panel_open'),3)
-        self.tap(410,90)  # unavailable hook must not be enabled by a tap
+        if not flat:self.tap(620,30)
+        self.assertEqual(self.val('g_panel_open'),0 if flat else 3)
+        y=377 if flat else 94
+        self.tap(410,y)  # unavailable hook must not be enabled by a tap
         self.assertEqual(self.val('preview_on'),0)
-        self.tap(220,30)
+        if not flat:self.tap(220,30)
         # Both targets run the same menu once the installer succeeds.
         self.put(SYMS['preview_ready'],1);self.put(SYMS['preview_on'],1)
         self.put(SYMS['preview_delta'],1024)
-        self.tap(420,369,(410,94),0x400D6)
-        self.assertEqual(self.val('g_panel_open'),3)
+        if flat:self.call(SYMS['ext_osd_draw_cb'],15)
+        else:self.tap(420,369,(410,94),0x400D6)
+        self.assertEqual(self.val('g_panel_open'),0 if flat else 3)
         self.assertEqual(self.status('/lut')['aeOn'],1)
-        self.assertEqual(self.u.mem_read(MENU+94*720+677,1)[0],0xdb)
+        self.assertEqual(self.u.mem_read(MENU+y*720+677,1)[0],0xdb)
         self.save_menu('preview-on.png')
-        self.tap(260,96)
+        self.tap(260,y)
         info=self.status('/lut')
         self.assertEqual((info['aeOn'],info['aeQ10']),(0,0))
-        self.assertEqual(self.u.mem_read(MENU+94*720+635,1)[0],0xdb)
+        self.assertEqual(self.u.mem_read(MENU+y*720+635,1)[0],0xdb)
         self.save_menu('preview-off.png')
-        self.tap(380,90,(0,0),0x400D6)  # already on the last page
-        self.assertEqual((self.val('g_panel_open'),self.val('preview_on')),(3,0))
-        # Retain the matching header but simulate a native row repaint.
+        self.tap(380,y,(0,0),0x400D6)  # already on the last page
+        self.assertEqual((self.val('g_panel_open'),self.val('preview_on')),(0 if flat else 3,0))
+        # Simulate a native row repaint.
         for pc in (SYMS['mta_tick'],SYMS['ensure_dynamic_hooks']):
             self.u.hook_add(uc.UC_HOOK_CODE,self.service,begin=pc,end=pc)
-        self.u.mem_write(MENU+60*720,b'\x16'*(70*720))
+        self.u.mem_write(MENU+(y-34)*720,b'\x16'*(68*720))
         self.ms+=250
         self.call(SYMS['ext_tick'])
         self.assertEqual(self.requests,[(SYMS['ext_osd_draw_cb'],15)])
         self.call(*self.requests.pop())
-        self.assertEqual(self.u.mem_read(MENU+94*720+635,1)[0],0xdb)
+        self.assertEqual(self.u.mem_read(MENU+y*720+635,1)[0],0xdb)
         self.ms+=250
         self.call(SYMS['ext_tick'])
         self.assertFalse(self.requests)
-        self.tap(620,94,(500,95))  # horizontal drag, not a tap
+        self.tap(620,y,(500,y+1))  # horizontal drag, not a tap
+        if flat:
+            self.assertEqual(self.val('preview_on'),0)
+            self.tap(640,y,(0,0))
+            self.assertEqual((self.val('preview_on'),self.val('assist_on')),(1,0))
+            return
         self.tap(380,90,(0,0),0x400D7)
         self.assertEqual((self.val('g_panel_open'),self.val('preview_on')),(0,0))
         self.tap(381,444,(375,96))  # coordinates-only swipe
@@ -316,6 +422,7 @@ class SoftPeak(unittest.TestCase):
 
     @unittest.skipUnless('assist_keys' in SYMS,'TNCS V59')
     def test_assist_switch(self):
+        flat='settings_scroll' in SYMS
         pwm=[]
         self.u.mem_map(0x30210000,0x3000)  # full press samples the ISP registers
         def driver(u,addr,size,data):
@@ -328,15 +435,16 @@ class SoftPeak(unittest.TestCase):
             self.assertEqual(self.call(SYMS['ext_global_msg'],0,0x1740000),1)
         self.put(PAGE,0x1741000);self.put(0x1741000,0xb00)
         self.call(SYMS['ext_osd_draw_cb'],15)
-        self.tap(620,30)
+        if not flat:self.tap(620,30)
         self.assertEqual(self.val('assist_on'),0)
         key(0);key(1)
         self.assertEqual(pwm,[])
         self.call(0x37579c,1);self.call(0x37579c,0)
         self.assertEqual(pwm,[(0,100),(0,0)])
-        self.tap(250,164)
+        y=445 if flat else 164
+        self.tap(250,y)
         self.assertEqual((self.val('assist_on'),self.val('preview_on')),(1,1))
-        self.assertEqual(self.u.mem_read(MENU+164*720+677,1)[0],0xdb)
+        self.assertEqual(self.u.mem_read(MENU+y*720+677,1)[0],0xdb)
         self.save_menu('assist-on.png')
         for lens,focus in ((0,0),(0,2),(1,1),(1,2)):
             self.put(PAGE,PHOTO)
@@ -349,7 +457,7 @@ class SoftPeak(unittest.TestCase):
             key(3);key(1);key(3)
             self.assertEqual(pwm,[(0,v) for v in (100,100,0,0,100,0)])
         self.put(PAGE,0x1741000)
-        key(0);self.tap(675,164)
+        key(0);self.tap(675,y)
         self.assertEqual((self.val('assist_on'),self.val('assist_keys')),(0,0))
         self.assertEqual(pwm[-2:],[(0,100),(0,0)])
 

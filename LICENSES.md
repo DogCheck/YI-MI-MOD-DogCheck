@@ -1,5 +1,7 @@
 # 许可和出处
 
+本项目 V60 的回放缩略图使用 **TJpgDec R0.03**（Copyright (C) 2021, ChaN）。[解码器源码及许可](src/mta/tjpgd.c)保留原作者声明，另见[接口](src/mta/tjpgd.h)和[配置](src/mta/tjpgdcnf.h)。本项目接入模块内存函数并配置灰度、缩放解码。以下为上游许可说明。
+
 > 本仓库（[XiaoyiM1-reverse/yim1-m1-repro](https://github.com/XiaoyiM1-reverse/yim1-m1-repro)）采用 **[MIT License](LICENSE)** 开源。以下完整保留原作者 **@李叶（小红书 `@奶狗酸奶`）** 的原始许可说明与第三方组件声明。
 
 | 内容 | 作者和许可 |
