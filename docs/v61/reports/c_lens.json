@@ -1,0 +1,160 @@
+{
+  "model": "V61: embedded C template data, GUI callbacks and simulated lens changes. No device I/O.",
+  "firmware": "2424ad25536583a2ec1b5497502ce6a38b47acc53fa4c9da64618358acb3bf16",
+  "module": "ba00a564be20558802186a77bd2b2cf4e287b8eddb35ff19cacbf68a52839ef7",
+  "prior": "595b62bfafe410d4c2d81f92a4df3e65795e967ac128265aead897b485e6d1d2",
+  "simulated": "Lens state, card paths, asynchronous read, first-use request 0x1890c8; no physical iris",
+  "prior_no_lens": [
+    13,
+    13,
+    13,
+    14,
+    13,
+    14,
+    14,
+    13,
+    13
+  ],
+  "standalone": {
+    "exfat": {
+      "none": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "third_party": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "prime": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "zoom": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "P_lens_errors": [
+        13,
+        13,
+        13,
+        14,
+        13,
+        14,
+        14,
+        13,
+        13
+      ],
+      "first_use_requests_modelled": 1
+    },
+    "fat32": {
+      "none": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "third_party": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "prime": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "zoom": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "P_lens_errors": [
+        13,
+        13,
+        13,
+        14,
+        13,
+        14,
+        14,
+        13,
+        13
+      ],
+      "first_use_requests_modelled": 1
+    }
+  },
+  "paired": {
+    "exfat": {
+      "none": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "third_party": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "prime": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "zoom": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "P_lens_errors": [
+        13,
+        13,
+        13,
+        14,
+        13,
+        14,
+        14,
+        13,
+        13
+      ],
+      "first_use_requests_modelled": 1
+    },
+    "fat32": {
+      "none": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "third_party": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "prime": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "zoom": {
+        "enabled": 9,
+        "selected": 9,
+        "reloaded": "/DCIM/00000009.JPG"
+      },
+      "P_lens_errors": [
+        13,
+        13,
+        13,
+        14,
+        13,
+        14,
+        14,
+        13,
+        13
+      ],
+      "first_use_requests_modelled": 1
+    }
+  },
+  "swipe_page": "0x2300",
+  "menu_page": "0xb00"
+}

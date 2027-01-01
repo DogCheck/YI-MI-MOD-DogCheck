@@ -10,4 +10,13 @@
 movie_nr:
     cmp     r6, #3
     beq     nr_done
+#ifdef TNCS_V61
+    /* SetMonit and subsequent monitor rebuilds can precede the first AE
+     * sample. Keep the provider's complete bank-0 block even when the
+     * still gain is zero. Do not disturb ip=8 for native_args. */
+    cmp     r6, #0
+    ldrbeq  r0, [r5, #0x148]
+    cmpeq   r0, #0
+    beq     nr_done
+#endif
     b       native_args         /* original BL target, LR still 0x3d6cbc */

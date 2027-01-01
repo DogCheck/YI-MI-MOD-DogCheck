@@ -1,4 +1,4 @@
-"""Exercise photo display DMA in two unpacked images, without device I/O.
+"""Exercise display DMA in two unpacked images, without device I/O.
 
 Run with upstream tools, tests and sim on PYTHONPATH as for test_tncs_af.
 """
@@ -23,6 +23,7 @@ REQ = (0xc1417dcc, 0xc1417eac)
 COPY, IRQ = 0x1afc4, 0x194c4c
 CREATE = tn.UI_SYMS['create_dma']
 START = 0x194ddc
+SETTINGS = 0xc09b89b4
 
 
 def compare(old, new, meta):
@@ -56,7 +57,7 @@ def compare(old, new, meta):
     print('[PASS] V58 decoded delta: screen', meta['ui_bytes'], 'bytes; AWB', meta.get('awb_bytes', 0), 'bytes')
 
 
-def guards(parts):
+def guards(parts, all_pages=False):
     """Run the actual branch with RTOS API stubs that destroy caller-save registers."""
     u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     calls = {addr: k for k, addr in tn.UI_SYMS.items()}
@@ -116,19 +117,23 @@ def guards(parts):
     u.hook_add(UC_HOOK_MEM_WRITE, writes)
     empty = (0, 0, 0)
     normal = ['dis_dsp', 'create_dma', 'ena_dsp']
+    menu = (normal, (1, 97, 189)) if all_pages else ([], empty)
     cases = [({}, normal, (1, 97, 189)), ({'slot': 1}, normal, (1, 97, 189)),
-             ({'warm': 1}, [], (1, 45, 67)), ({'menu': 1}, [], empty),
+             ({'warm': 1}, [], (1, 45, 67)), ({'page': SETTINGS}, *menu),
              ({'idle': 1}, [], empty), ({'dispatch': 2}, [], empty),
              ({'wait': -50}, [], empty), ({'lock': -25}, ['dis_dsp'], empty),
              ({'race': 1}, ['dis_dsp', 'ena_dsp'], (1, 45, 67)),
              ({'partial': EVENT}, ['dis_dsp', 'ena_dsp'], (0, 45, 0)),
              ({'partial': SEM}, ['dis_dsp', 'ena_dsp'], (0, 0, 67)),
              ({'fail': 5}, normal, empty), ({'fail': 4}, normal[:2]+['delete_flag', 'ena_dsp'], empty)]
+    if all_pages:
+        cases.extend([({'page': 0, 'slot': 1}, *menu), ({'page': SETTINGS, 'idle': 1}, [], empty),
+                      ({'page': SETTINGS, 'wait': -50}, [], empty)])
     for cfg, path, expected in cases:
         trace = []
         slot = cfg.get('slot', 0)
         for a, v in ((DISPATCH, cfg.get('dispatch', 0)), (READY, cfg.get('warm', 0)),
-                     (half.PAGE, 0 if cfg.get('menu') else half.PHOTO), (REQ[1-slot], 0),
+                     (half.PAGE, cfg.get('page', half.PHOTO)), (REQ[1-slot], 0),
                      (REQ[slot], 0 if cfg.get('idle') else 0x12aab8)):
             put(a, v)
         for a, v in ((EVENT, 45), (SEM, 67)):
@@ -146,7 +151,7 @@ def guards(parts):
     return len(cases)
 
 
-def race(image, module, fixed, inject, delay, fail=0, stress=False):
+def race(image, module, fixed, inject, delay, fail=0, stress=False, *, other_page=False, prewarmed=False):
     """Queue a GUI transfer during DMA creation or during an active screen copy."""
     import camera
     c = camera.Camera(file=str(image), card='exfat', verbose=False)
@@ -165,9 +170,18 @@ def race(image, module, fixed, inject, delay, fail=0, stress=False):
     c.call_gui(0x15b748)
     c.run(100)
     del c.hooks[0x2866c]
-    assert not any((c.r8(READY), c.r32(EVENT), c.r32(SEM)))
+    initial = c.r8(READY), c.r32(EVENT), c.r32(SEM)
+    if prewarmed:
+        # V61 + R5 can draw during start_monitor. Exercise those actual
+        # handles without resetting the driver or losing the live IRQ.
+        assert module and fixed and inject == START and not fail
+        assert initial[0] == 1 and all(0 < h < 0x80000000 for h in initial[1:])
+    else:
+        assert not any(initial)
     assert c.r32(0xc14c21e0) == int(bool(module))
-    assert c.r32(SITE) == (0xeb000000 | ((tn.UI_START-SITE-8) >> 2) if fixed else 0xeb04fa8c)
+    # V60 has the hook but bypasses protection outside the photo page.
+    hooked = fixed or other_page
+    assert c.r32(SITE) == (0xeb000000 | ((tn.UI_START-SITE-8) >> 2) if hooked else 0xeb04fa8c)
     forced = c.forced.copy()
     c.regs[0x30160204] = 0
     started, completed, waits, returns, creates, sent, draws = [], [], [], [], [], [], []
@@ -247,20 +261,25 @@ def race(image, module, fixed, inject, delay, fail=0, stress=False):
     for pc in sites:
         assert pc not in c.hooks and pc not in c.code_hooks
         c.code_hooks[pc] = observe
-    # Same repeat callback and normal flag as a photo refresh. Leave the
-    # GUI task idle until the specified instruction in the screen task.
-    c.w32(REQ[0], 0x12aab8)
+    # Isolate page selection from content: use an empty native draw callback
+    # (bx lr) on the settings page, then the actual screen task and copy.
+    if other_page:
+        assert c.r32(SETTINGS) == 0xb00 and c.r32(0x3d8d0c) == 0xe12fff1e
+        c.w32(half.PAGE, SETTINGS)
+    c.w32(REQ[0], 0x3d8d0c if other_page else 0x12aab8)
     c.w32(REQ[0]+4, 1)
     c.w8(REQ[0]+8, 1)
     c.after(1, lambda m: m.sub(0x1957ec, m.r32(0xc140e75c), 4))
     c.run(300)
+    if other_page:
+        c.w32(half.PAGE, half.PHOTO)
     main = camera.tcb(2)
     if not fixed and not warm:
         assert len(creates) == 2 and len(sent) == 1 and len(completed) >= 2
         assert waits[0] != waits[1] and waits[0] not in completed
         assert c.r32(main+0x2c) == waits[0] and 0x194e00 in c.trace(main)
     else:
-        expected = [2 if fixed else 0]
+        expected = [] if prewarmed else [2 if fixed else 0]
         if fail:
             # Stock immediately needs a copy. The module defers that copy
             # until the next protected draw, after dispatch was restored.
@@ -303,13 +322,16 @@ def race(image, module, fixed, inject, delay, fail=0, stress=False):
         assert len(creates) == len(expected) and len(started) >= 2 and len(set(started)) == 1
         assert waits == completed and c.r8(READY) == 1 and c.r32(DISPATCH) == 0
         assert started[0] == (c.r32(EVENT), c.r32(SEM)) and all(started[0])
+        if prewarmed:
+            assert started[0] == initial[1:]
         assert 0x262dc in c.trace(main)
     assert c.read_bytes(dst, len(payload)) == payload and c.ready and c.lv_on
     assert not c.errors and c.forced == forced, (c.errors, c.forced-forced)
     used, total = c.stacks()[SCREEN]
     assert total > used
-    row = dict(firmware=c.sha, module=bool(module), inject=hex(inject), irq_delay_ms=delay,
-               creates=creates, draws=len(draws), starts=started, wait_ids=waits, irq_ids=completed,
+    row = dict(firmware=c.sha, module=bool(module), first_page='settings' if other_page else 'photo',
+               inject=hex(inject), irq_delay_ms=delay,
+               initial=initial, creates=creates, draws=len(draws), starts=started, wait_ids=waits, irq_ids=completed,
                returned=len(returns), main_returned=len(sent) == 2, user_payload_verified=True,
                main_stack=[hex(x) for x in c.trace(main)], screen_spare=total-used, warm_delays_ms=warm_delays,
                idle_intervals_ms=pauses, elapsed_ms=c.ms(),

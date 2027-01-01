@@ -76,6 +76,9 @@ def check_dc1(header, spec, curve, old, new, meta):
 def check_image(mc, orig, raw, old, new, meta, curve):
     assert tn.sha(orig) == meta['base'] in (tn.BASE, tn.F3) and tn.sha(raw) == meta['sha256']
     f3 = meta['base'] == tn.F3
+    v61 = bool(meta.get('monitor_nr'))
+    if v61:
+        assert meta['movie_bytes'] == 28 and meta['awb_bytes'] and meta['ui_code_bytes'] == 212
     hooks = tn.image_hooks(meta)
     assert meta['symbols']['state'] == (tn.F3_STATE if f3 else tn.STATE)
     if f3:
@@ -93,7 +96,19 @@ def check_image(mc, orig, raw, old, new, meta, curve):
         _, word, opcode, name = hooks[va]
         assert tn.word(text, va) == before == word and after >> 24 == opcode
         target = va + 8 + 4*(after & 0xffffff)
-        if va in tn.MOVIE_HOOKS:
+        if va in tn.PANO_HOOKS:
+            assert tn.PANO_START <= target == meta['symbols'][name] < tn.PANO_START+tn.PANO_SIZE
+        elif va in tn.RC_HOOKS:
+            assert target == meta['symbols'][name] == tn.RC_START
+        elif va in tn.C_LENS_HOOKS:
+            assert tn.C_LENS_START <= target == meta['symbols'][name] < tn.UHD_START
+        elif va in tn.METER_HOOKS:
+            assert target == meta['symbols'][name] == tn.METER_START
+        elif va in tn.BURST_HOOKS:
+            assert tn.BURST_START <= target == meta['symbols'][name] < tn.BURST_START+meta['burst_bytes']
+        elif va in tn.FHD_HOOKS:
+            assert tn.FHD_START <= target == meta['symbols'][name] < tn.FHD_START+meta['fhd_bytes']
+        elif va in tn.MOVIE_HOOKS:
             assert target == meta['symbols'][name] == tn.MOVIE_START
         elif va in tn.AWB_HOOKS:
             assert tn.AWB_START <= target == meta['symbols'][name] < tn.AWB_START+meta['awb_bytes']
@@ -126,18 +141,43 @@ def check_image(mc, orig, raw, old, new, meta, curve):
             ro[end:end+len(ui)] = ui
             end += len(ui)
         if meta.get('awb_bytes'):
-            assert end == tn.AWB_START-0x43f800 and meta['ui_sha256'] == tn.V59_UI
+            assert end == tn.AWB_START-0x43f800 and meta['ui_sha256'] == (tn.V61_UI if v61 else tn.V59_UI)
+            if v61:
+                assert ui[meta['ui_code_bytes']:] == bytes(28)
             assert meta['awb_spec'] == tn.AWB_SPEC
             wb = new[0x43f800][end:end+meta['awb_bytes']]
             assert 0 < len(wb) == meta['awb_bytes'] <= 4096 and tn.sha(wb) == meta['awb_sha256']
             ro[end:end+len(wb)] = wb
             end += len(wb)
         if meta.get('movie_bytes'):
-            assert end == tn.MOVIE_START-0x43f800 and meta['awb_sha256'] == tn.V59_AWB
+            assert end == tn.MOVIE_START-0x43f800
+            assert meta['awb_sha256'] == (tn.BURST_AWB if meta.get('burst_bytes') else tn.V59_AWB)
             movie = new[0x43f800][end:end+meta['movie_bytes']]
-            assert len(movie) == meta['movie_bytes'] == 12 and tn.sha(movie) == meta['movie_sha256']
+            assert len(movie) == meta['movie_bytes'] == (28 if v61 else 12)
+            assert tn.sha(movie) == meta['movie_sha256'] and (not v61 or tn.sha(movie) == tn.V61_NR)
             ro[end:end+len(movie)] = movie
             end += len(movie)
+        if meta.get('fhd_bytes'):
+            assert v61 and end == tn.FHD_START-0x43f800 and 0 < meta['fhd_bytes'] <= 512
+            fhd = new[0x43f800][end:end+meta['fhd_bytes']]
+            assert tn.sha(fhd) == meta['fhd_sha256']
+            if meta.get('uhd_bytes'):
+                assert tn.sha(fhd) == tn.UHD_VIDEO_SHA and meta['symbols']['uhd_profile'] == tn.UHD_START
+                assert meta['uhd_kbps'] == {'30': 100000}
+            ro[end:end+len(fhd)] = fhd
+            end += len(fhd)
+        for label, va, length, digest in (('burst', tn.BURST_START, 396, tn.BURST_SHA),
+                                           ('meter', tn.METER_START, 96, tn.METER_SHA),
+                                           ('c_lens', tn.C_LENS_START, 404, tn.C_LENS_SHA),
+                                           ('uhd', tn.UHD_START, 28, tn.UHD_SHA),
+                                           ('video_rc', tn.RC_START, tn.RC_SIZE, tn.RC_SHA),
+                                           ('panorama', tn.PANO_START, tn.PANO_SIZE, tn.PANO_SHA)):
+            if meta.get(label+'_bytes'):
+                assert end == va-0x43f800 and meta[label+'_bytes'] == length
+                code = new[0x43f800][end:end+length]
+                assert tn.sha(code) == meta[label+'_sha256'] == digest
+                ro[end:end+length] = code
+                end += length
         assert end == start+meta['size']
     else:
         # bulk.fit may append filler after the DMA table, never before it.
@@ -183,7 +223,7 @@ def isp_camera(f, hw, segments, state=tn.STATE):
     return c
 
 
-def check_isp(f, hw, cam, ref, spec, curve, f3=False, movie_nr=False):
+def check_isp(f, hw, cam, ref, spec, curve, f3=False, movie_nr=False, monitor_nr=False):
     count = 0
     for kind in (0, 1, 3):
         for ch in (0, 1):
@@ -223,7 +263,7 @@ def check_isp(f, hw, cam, ref, spec, curve, f3=False, movie_nr=False):
                     assert t['published'] and t['gamma'] == tn.DMA | 0xc0000000
                     assert cam.m.mem_read(t['gamma'], 4096) == curve
                     nr = list(old['nr'])
-                    if movie_nr and kind == 3:
+                    if (movie_nr and kind == 3) or (monitor_nr and kind == 0 and ch == 0):
                         assert t['nr'] == old['nr'], (kind, ch, gain)
                     elif gain <= 200:
                         nr[0] = 0
@@ -687,6 +727,12 @@ def main():
     ap.add_argument('--from-v57', type=Path, help='Test upgrade and rollback from the paired V57 f3 image')
     ap.add_argument('--from-v58', type=Path, help='Test upgrade and rollback from the V58 AF image')
     ap.add_argument('--from-v59', type=Path, help='Test upgrade and rollback from the V59 AWB image')
+    ap.add_argument('--from-v60', type=Path, help='Test upgrade and rollback from the V60 movie image')
+    ap.add_argument('--from-v61', type=Path, help='Test both update routes from and back to the original V61')
+    ap.add_argument('--from-fhd', type=Path, help='Test both update routes from and back to V61 FHD60')
+    ap.add_argument('--from-burst', type=Path, help='Test both update routes from and back to V61 BurstAWB + fast meter')
+    ap.add_argument('--from-uhd', type=Path, help='Test both update routes from and back to V61 CAnyLens 4K100')
+    ap.add_argument('--from-rc', type=Path, help='Test both update routes from and back to V61 VideoRC')
     args = ap.parse_args()
     if not __debug__:
         raise ValueError('Assertions required')
@@ -723,7 +769,8 @@ def main():
     check_wb_matrix(hw, c, meta['symbols'], spec, v57)
     c.m.mem_write(state, bytes(tn.STATE_SIZE))
     report['unaffected' if f3 else 'non_portrait'], report['isp'] = check_isp(
-        f, hw, c, isp_camera(f, hw, old, state), spec, curve, f3, bool(meta.get('movie_bytes')))
+        f, hw, c, isp_camera(f, hw, old, state), spec, curve, f3, bool(meta.get('movie_bytes')),
+        bool(meta.get('monitor_nr')))
     for at in (state-16, state+tn.STATE_SIZE):
         assert c.m.mem_read(at, 16) == b'!'*16
     if args.camera:
@@ -758,6 +805,30 @@ def main():
             prior = args.from_v59.read_bytes()
             assert v57 and meta['movie_bytes'] and tn.sha(prior) == tncs_adapter.V59_IMAGE
             full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V59 f3 TNCS AWB')
+        if args.from_v60:
+            prior = args.from_v60.read_bytes()
+            assert v57 and meta['monitor_nr'] and tn.sha(prior) == tn.V60_IMAGE
+            full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V60 f3 TNCS movie')
+        if args.from_v61:
+            prior = args.from_v61.read_bytes()
+            assert v57 and meta['fhd_bytes'] and tn.sha(prior) == tn.V61_IMAGE
+            full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V61 f3 TNCS')
+        if args.from_fhd:
+            prior = args.from_fhd.read_bytes()
+            assert v57 and meta['burst_bytes'] and tn.sha(prior) == tn.FHD_IMAGE
+            full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V61 f3 FHD60')
+        if args.from_burst:
+            prior = args.from_burst.read_bytes()
+            assert v57 and meta['c_lens_bytes'] and tn.sha(prior) == tn.BURST_IMAGE
+            full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V61 f3 BurstFast')
+        if args.from_uhd:
+            prior = args.from_uhd.read_bytes()
+            assert v57 and meta['video_rc_bytes'] and tn.sha(prior) == tn.UHD_IMAGE
+            full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V61 f3 CAnyLens 4K100')
+        if args.from_rc:
+            prior = args.from_rc.read_bytes()
+            assert v57 and meta['panorama_bytes'] and tn.sha(prior) == tn.RC_IMAGE
+            full_drill(boot, mc, prior, raw, refs(mc, f.decode(mc, prior)), refs(mc, new), log, 'V61 f3 VideoRC')
         if args.from_dc1:
             dc = args.from_dc1.read_bytes()
             assert f3 and tn.sha(dc) == 'fd457a009d392de8b0f243a9e7bc8e0362428042d582a652a59cd9078cd71fcd'

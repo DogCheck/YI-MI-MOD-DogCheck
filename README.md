@@ -4,6 +4,16 @@
 
 **[我们做了什么](docs/PROJECT_HISTORY.md) · [拍摄与调色操作](docs/FEATURES.md) · [外置 LUT 格式](docs/LUT_FORMAT.md) · [历次成品发布](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases)**
 
+## V61 Panorama · 全景回放主固件（离线测试版）
+
+**[修改说明和构建步骤](docs/TNCS_V61_PanoramaFirmware.md) · [全景修复源码](src/firmware/tncs_panorama.S) · [离线验证报告](docs/v61/reports/)**
+
+修复快速回放误选比例不符的副图。新拍全景保留主图和 EXIF 缩略图，旧片回放遇到不合适的副图时改读主图。无需更换 M1PLUS，不改写旧照片，也不能修复主图本身的拼接损坏。
+
+本版沿用 @番茄君 的 TNCS 方案，包含开机取景和测光优化、连拍白平衡修正、C 档模板解除镜头限制，以及 4K30 和 1080p60/30/24 编码目标调整。未加入新的录像画幅或分辨率。
+
+**只发布修改源码、构建方法和离线报告，不含原厂镜像。** 18 组全景模拟保存和回放通过，实机仍待验证。6 次模拟刷写中途断电均导致主程序无法启动，没有独立恢复手段不建议刷写。见[第三方内容说明](LICENSES.md)。
+
 ## V60 R5 · M1PLUS 拍摄、回放与设置
 
 **[操作、构建与验证记录](docs/V60_R5.md)** · [设置第一页](docs/v60/r5/settings-1.png) · [设置第二页](docs/v60/r5/settings-2.png)

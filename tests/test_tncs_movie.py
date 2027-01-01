@@ -1,4 +1,4 @@
-"""Offline AcqMov regression on packaged V59/V60. No sensor or encoded pixels."""
+"""Offline AcqMov regression on packaged V59 and later images. No sensor or encoded pixels."""
 import argparse
 import json
 from pathlib import Path
@@ -18,7 +18,8 @@ ENTRIES = ((0x358708, 0x358728), (0x35872c, 0x358754))
 GAINS = (100, 160, 200, 201, 250, 320, 399, 400, 401, 800, 3199, 3200, 6400)
 
 
-def compare(old, new):
+def compare(old, new, meta):
+    monitor_nr = bool(meta.get('monitor_nr'))
     assert old.keys() == new.keys()
     for base, data in old.items():
         expected = bytearray(data)
@@ -27,10 +28,19 @@ def compare(old, new):
             struct.pack_into('<I', expected, 0x3d6cb8-base, 0xeb000000 | ((tn.MOVIE_START-0x3d6cc0) >> 2))
         elif base == 0x43f800:
             pos = tn.MOVIE_START-base
-            # cmp r6, #3; beq 0x3d6cc0; b 0x3dd1e0
-            struct.pack_into('<3I', expected, pos, 0xe3560003, 0x0aeabcdf, 0xeaead626)
+            if monitor_nr:
+                slot = slice(tn.UI_START-base, tn.AWB_START-base)
+                assert tn.sha(data[slot]) == tn.V59_UI and tn.sha(new[base][slot]) == tn.V61_UI
+                expected[slot] = new[base][slot]
+                struct.pack_into('<7I', expected, pos, 0xe3560003, 0x0aeabcdf, 0xe3560000,
+                                 0x05d50148, 0x03500000, 0x0aeabcdb, 0xeaead622)
+            else:
+                struct.pack_into('<3I', expected, pos, 0xe3560003, 0x0aeabcdf, 0xeaead626)
+        if meta.get('fhd_bytes'):
+            from test_tncs_fhd import expect_fhd
+            expect_fhd(base, expected, new[base], meta)
         assert new[base] == expected, hex(base)
-    print('[PASS] Decoded V59 delta: one call and three ARM instructions only')
+    print('[PASS] Decoded V59 delta: NR dispatch, all-page UI:', monitor_nr, 'FHD:', bool(meta.get('fhd_bytes')))
 
 
 class Movie:
@@ -129,9 +139,10 @@ def main():
     base = (args.upstream/'work/32plus_orig/firmware.bin').read_bytes()
     prior, raw = args.prior.read_bytes(), (args.out/meta['image']).read_bytes()
     assert tn.sha(base) == tn.F3 and tn.sha(prior) == tncs_adapter.V59_IMAGE
-    assert tn.sha(raw) == meta['sha256'] and meta['movie_bytes'] == 12
+    monitor_nr = bool(meta.get('monitor_nr'))
+    assert tn.sha(raw) == meta['sha256'] and meta['movie_bytes'] == (28 if monitor_nr else 12)
     stock, old, new = (gain.isp.decode(mc, data) for data in (base, prior, raw))
-    compare(old, new)
+    compare(old, new, meta)
     report = dict(model=__doc__, firmware=tn.sha(raw), prior=tn.sha(prior), providers=PROVIDERS,
                   gains=GAINS, standalone=exercise(hw, stock, old, new, None))
     if args.module:

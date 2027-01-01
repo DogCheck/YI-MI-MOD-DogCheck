@@ -19,7 +19,12 @@ wb_capture:
     ldr ip, =state
     /* Invalidate a cancelled press even if the producer is still busy. */
     mov r1, #0
+#ifdef TNCS_BURST_OFFSET
+    b wb_invalidate
+wb_lock:
+#else
     str r1, [ip,#SNAP]
+#endif
     mov r0, #1
     swp r1, r0, [ip]
     cmp r1, #0
@@ -104,7 +109,11 @@ finish_s2:
     orr r1, r1, #0x5a000000
     ldr r2, =SECONDS
     ldr r2, [r2]
+#ifdef TNCS_BURST_OFFSET
+    bl wb_history
+#else
     ldr r3, [r11,#IIR_TAG]
+#endif
     cmp r1, r3
     cmpeq r9, #0
     bne 2f
@@ -150,7 +159,11 @@ wb_reset:
     ldr r2, =SECONDS
     ldr r2, [r2]
     str r1, [r11,#IIR_TAG]
+#ifdef TNCS_BURST_OFFSET
+    bl wb_commit
+#else
     str r2, [r11,#IIR_TIME]
+#endif
 .endm
 
 /* 3ce10c: replay 18fec8, then execute the new producer instead of also
@@ -160,3 +173,9 @@ wb_solve:
     mov r0, r4
     add lr, lr, #4
 #include "tncs_awb.inc"
+
+#ifdef TNCS_BURST_OFFSET
+    /* Leave the independently linked movie and FHD slots in place. */
+    .org TNCS_BURST_OFFSET
+#include "tncs_burst.inc"
+#endif

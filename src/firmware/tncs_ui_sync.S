@@ -14,11 +14,14 @@ ui_screen_wait:
     bl      wait_sem            /* never wait with dispatch disabled */
     cmp     r0, #0
     popne   {r5,pc}
+#ifndef TNCS_V61
+    /* From V61 any real redraw may be the first DMA user, not just LV. */
     ldr     ip, =0xc09bc0dc
     ldr     ip, [ip]
     ldr     r5, =0xc09b8088
     cmp     ip, r5
     popne   {r5,pc}
+#endif
     cmp     r4, #0              /* same slot selection as 5a49c */
     ldreq   ip, =0xc1417dcc
     ldrne   ip, =0xc1417eac

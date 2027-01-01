@@ -1,0 +1,948 @@
+{
+  "sha256": "2424ad25536583a2ec1b5497502ce6a38b47acc53fa4c9da64618358acb3bf16",
+  "gamma": "TNCS author 2048 (M1 31cn Isp Color Nr.c)",
+  "model": "Synthetic inputs; no ISP pixels or DMA timing",
+  "arm_header_bytes_verified": 5200,
+  "awb": 52,
+  "unaffected": 138,
+  "isp": 192,
+  "fat32": {
+    "shots": [
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          561
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          561
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "grid",
+        "age_seconds": null,
+        "writer": [
+          512,
+          512,
+          512,
+          561
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          393,
+          512,
+          512,
+          814
+        ],
+        "dng_neutral": [
+          256,
+          393,
+          512,
+          512,
+          256,
+          814
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "grid",
+        "age_seconds": null,
+        "writer": [
+          393,
+          512,
+          512,
+          814
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 1,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          433,
+          512,
+          512,
+          493
+        ],
+        "dng_neutral": [
+          256,
+          433,
+          512,
+          512,
+          256,
+          493
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "stock",
+        "age_seconds": null,
+        "writer": [
+          433,
+          512,
+          512,
+          493
+        ]
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          561
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          561
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "grid",
+        "age_seconds": null,
+        "writer": [
+          512,
+          512,
+          512,
+          561
+        ]
+      },
+      {
+        "mode": 1,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          438,
+          512,
+          512,
+          452
+        ],
+        "dng_neutral": [
+          256,
+          438,
+          512,
+          512,
+          256,
+          452
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "stock",
+        "age_seconds": null,
+        "writer": [
+          438,
+          512,
+          512,
+          452
+        ]
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          410,
+          512,
+          512,
+          620
+        ],
+        "dng_neutral": [
+          256,
+          410,
+          512,
+          512,
+          256,
+          620
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          410,
+          620
+        ],
+        "source": "live",
+        "age_seconds": 0,
+        "writer": [
+          410,
+          512,
+          512,
+          620
+        ]
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          0,
+          0,
+          0
+        ],
+        "gains": [
+          415,
+          512,
+          512,
+          627
+        ],
+        "dng_neutral": [
+          256,
+          415,
+          512,
+          512,
+          256,
+          627
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          415,
+          627
+        ],
+        "source": "live",
+        "age_seconds": 0,
+        "writer": [
+          415,
+          512,
+          512,
+          627
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          404,
+          512,
+          512,
+          641
+        ],
+        "dng_neutral": [
+          256,
+          404,
+          512,
+          512,
+          256,
+          641
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          404,
+          641
+        ],
+        "source": "live",
+        "age_seconds": 0,
+        "writer": [
+          404,
+          512,
+          512,
+          641
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          541,
+          512,
+          512,
+          501
+        ],
+        "dng_neutral": [
+          256,
+          541,
+          512,
+          512,
+          256,
+          501
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          541,
+          501
+        ],
+        "source": "live",
+        "age_seconds": 0,
+        "writer": [
+          541,
+          512,
+          512,
+          501
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 1,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          433,
+          512,
+          512,
+          493
+        ],
+        "dng_neutral": [
+          256,
+          433,
+          512,
+          512,
+          256,
+          493
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          403,
+          655
+        ],
+        "source": "stock",
+        "age_seconds": null,
+        "writer": [
+          433,
+          512,
+          512,
+          493
+        ]
+      },
+      {
+        "mode": 1,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          438,
+          512,
+          512,
+          452
+        ],
+        "dng_neutral": [
+          256,
+          438,
+          512,
+          512,
+          256,
+          452
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          410,
+          620
+        ],
+        "source": "stock",
+        "age_seconds": null,
+        "writer": [
+          438,
+          512,
+          512,
+          452
+        ]
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          340
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          738
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          738
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          256,
+          256
+        ],
+        "source": "grid",
+        "age_seconds": null,
+        "writer": [
+          512,
+          512,
+          512,
+          738
+        ]
+      }
+    ],
+    "spare": {
+      "0xf5ca4": 6612,
+      "0xdbac": 17244,
+      "0x120d0c": 8064,
+      "0xf5d50": 7696,
+      "0x121930": 14040
+    },
+    "switches": 44391
+  },
+  "exfat": {
+    "shots": [
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          561
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          561
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "grid",
+        "age_seconds": null,
+        "writer": [
+          512,
+          512,
+          512,
+          561
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          393,
+          512,
+          512,
+          814
+        ],
+        "dng_neutral": [
+          256,
+          393,
+          512,
+          512,
+          256,
+          814
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "grid",
+        "age_seconds": null,
+        "writer": [
+          393,
+          512,
+          512,
+          814
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 1,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          433,
+          512,
+          512,
+          493
+        ],
+        "dng_neutral": [
+          256,
+          433,
+          512,
+          512,
+          256,
+          493
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "stock",
+        "age_seconds": null,
+        "writer": [
+          433,
+          512,
+          512,
+          493
+        ]
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          561
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          561
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "grid",
+        "age_seconds": null,
+        "writer": [
+          512,
+          512,
+          512,
+          561
+        ]
+      },
+      {
+        "mode": 1,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          438,
+          512,
+          512,
+          452
+        ],
+        "dng_neutral": [
+          256,
+          438,
+          512,
+          512,
+          256,
+          452
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": null,
+        "source": "stock",
+        "age_seconds": null,
+        "writer": [
+          438,
+          512,
+          512,
+          452
+        ]
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          410,
+          512,
+          512,
+          620
+        ],
+        "dng_neutral": [
+          256,
+          410,
+          512,
+          512,
+          256,
+          620
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          410,
+          620
+        ],
+        "source": "live",
+        "age_seconds": 0,
+        "writer": [
+          410,
+          512,
+          512,
+          620
+        ]
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          0,
+          0,
+          0
+        ],
+        "gains": [
+          415,
+          512,
+          512,
+          627
+        ],
+        "dng_neutral": [
+          256,
+          415,
+          512,
+          512,
+          256,
+          627
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          415,
+          627
+        ],
+        "source": "live",
+        "age_seconds": 0,
+        "writer": [
+          415,
+          512,
+          512,
+          627
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          467
+        ],
+        "gains": [
+          404,
+          512,
+          512,
+          641
+        ],
+        "dng_neutral": [
+          256,
+          404,
+          512,
+          512,
+          256,
+          641
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          404,
+          641
+        ],
+        "source": "live",
+        "age_seconds": 0,
+        "writer": [
+          404,
+          512,
+          512,
+          641
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          541,
+          512,
+          512,
+          501
+        ],
+        "dng_neutral": [
+          256,
+          541,
+          512,
+          512,
+          256,
+          501
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          541,
+          501
+        ],
+        "source": "live",
+        "age_seconds": 0,
+        "writer": [
+          541,
+          512,
+          512,
+          501
+        ]
+      },
+      {
+        "mode": 39,
+        "wb": 1,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          433,
+          512,
+          512,
+          493
+        ],
+        "dng_neutral": [
+          256,
+          433,
+          512,
+          512,
+          256,
+          493
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          403,
+          655
+        ],
+        "source": "stock",
+        "age_seconds": null,
+        "writer": [
+          433,
+          512,
+          512,
+          493
+        ]
+      },
+      {
+        "mode": 1,
+        "wb": 0,
+        "rgb": [
+          704,
+          1024,
+          300
+        ],
+        "gains": [
+          438,
+          512,
+          512,
+          452
+        ],
+        "dng_neutral": [
+          256,
+          438,
+          512,
+          512,
+          256,
+          452
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          410,
+          620
+        ],
+        "source": "stock",
+        "age_seconds": null,
+        "writer": [
+          438,
+          512,
+          512,
+          452
+        ]
+      },
+      {
+        "mode": 0,
+        "wb": 0,
+        "rgb": [
+          512,
+          1024,
+          340
+        ],
+        "gains": [
+          512,
+          512,
+          512,
+          738
+        ],
+        "dng_neutral": [
+          256,
+          512,
+          512,
+          512,
+          256,
+          738
+        ],
+        "black": 256,
+        "jpg": 4275172,
+        "dng": 31931408,
+        "live_input": [
+          256,
+          256
+        ],
+        "source": "grid",
+        "age_seconds": null,
+        "writer": [
+          512,
+          512,
+          512,
+          738
+        ]
+      }
+    ],
+    "spare": {
+      "0xf5ca4": 6612,
+      "0xdbac": 16756,
+      "0x120d0c": 8064,
+      "0xf5d50": 7696,
+      "0x121930": 14040
+    },
+    "switches": 46008
+  },
+  "warnings": [
+    "a second try in the same session overwrites the boot loader block (every package with an IPL record does this, the official one too): after a failed write do NOT start the update again and do NOT remove the battery; follow section 8 of notes/boot_safety.md"
+  ],
+  "update": [
+    "Base 3.2-f3: c3fbfc8875e734e68c2e18688a6dd17ddfe3687257bf85c9c72da93ac5a2d84a",
+    "Full ISP candidate: 2424ad25536583a2ec1b5497502ce6a38b47acc53fa4c9da64618358acb3bf16",
+    "ND1 write including trailing 512 bytes in FIRM checked against stock 3.2-cn.",
+    "3.2-f3 -> ISP (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "3.2-f3 -> ISP (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> 3.2-f3 (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> 3.2-f3 (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "battery 49: rejected (-2), no writes.",
+    "truncated: rejected (-1), no writes.",
+    "extra bytes: rejected (-1), no writes.",
+    "BLOCKER: simulated power cut after write 2/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 30/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 58/59: invalid MAIN, IPL Decode Error.",
+    "OFFLINE ONLY. Full update is not atomic. Rollback tests require a working MAIN.",
+    "Base V61 f3 VideoRC: ebd6c62a94f5509ba8c64c840daec120052d4944c25d5eaacf31d9f0a76124af",
+    "Full ISP candidate: 2424ad25536583a2ec1b5497502ce6a38b47acc53fa4c9da64618358acb3bf16",
+    "ND1 write including trailing 512 bytes in FIRM checked against stock 3.2-cn.",
+    "V61 f3 VideoRC -> ISP (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "V61 f3 VideoRC -> ISP (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> V61 f3 VideoRC (menu): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "ISP -> V61 f3 VideoRC (startup): 59/59 writes (1 ND1 + 58 MAIN), full readback OK. IPL/PTBL untouched. Cold boot vectors and all three sections match.",
+    "battery 49: rejected (-2), no writes.",
+    "truncated: rejected (-1), no writes.",
+    "extra bytes: rejected (-1), no writes.",
+    "BLOCKER: simulated power cut after write 2/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 30/59: invalid MAIN, IPL Decode Error.",
+    "BLOCKER: simulated power cut after write 58/59: invalid MAIN, IPL Decode Error.",
+    "OFFLINE ONLY. Full update is not atomic. Rollback tests require a working MAIN."
+  ]
+}

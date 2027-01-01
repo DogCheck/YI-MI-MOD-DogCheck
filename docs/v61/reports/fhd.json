@@ -1,0 +1,401 @@
+{
+  "model": "V61 FHD/4K: offline menu, recording setup and capacity. No encoded frames or device I/O.",
+  "firmware": "2424ad25536583a2ec1b5497502ce6a38b47acc53fa4c9da64618358acb3bf16",
+  "prior": "06e05fb1b9cbcad85d629016cd677eed871111054539f4ba6b5dbd14e2c66a89",
+  "module": "ba00a564be20558802186a77bd2b2cf4e287b8eddb35ff19cacbf68a52839ef7",
+  "encoder": "Configuration at 0x40d130; device init and hardware endpoint modelled, no MP4",
+  "standalone": {
+    "exfat": {
+      "modes": [
+        {
+          "menu": 0,
+          "kbps": 100000,
+          "bytes_per_second": 12500000,
+          "seconds": 85,
+          "stock_seconds": 112,
+          "segment": 342
+        },
+        {
+          "menu": 4,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 283,
+          "segment": 1137
+        },
+        {
+          "menu": 5,
+          "kbps": 60000,
+          "bytes_per_second": 7500000,
+          "seconds": 142,
+          "stock_seconds": 304,
+          "segment": 571
+        },
+        {
+          "menu": 6,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 562,
+          "segment": 1137
+        },
+        {
+          "menu": 7,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 562,
+          "segment": 1137
+        },
+        {
+          "menu": 8,
+          "kbps": 15000,
+          "bytes_per_second": 1875000,
+          "seconds": 562,
+          "stock_seconds": 562,
+          "segment": 2254
+        },
+        {
+          "menu": 9,
+          "kbps": 9000,
+          "bytes_per_second": 1125000,
+          "seconds": 931,
+          "stock_seconds": 931,
+          "segment": 3736
+        },
+        {
+          "menu": 10,
+          "kbps": 9000,
+          "bytes_per_second": 1125000,
+          "seconds": 931,
+          "stock_seconds": 931,
+          "segment": 3736
+        },
+        {
+          "menu": 11,
+          "kbps": 24000,
+          "bytes_per_second": 3000000,
+          "seconds": 354,
+          "stock_seconds": 354,
+          "segment": 1421
+        },
+        {
+          "menu": 5,
+          "kbps": 60000,
+          "bytes_per_second": 7500000,
+          "seconds": 142,
+          "stock_seconds": 304,
+          "segment": 571
+        },
+        {
+          "menu": 0,
+          "kbps": 100000,
+          "bytes_per_second": 12500000,
+          "seconds": 85,
+          "stock_seconds": 112,
+          "segment": 342
+        }
+      ],
+      "boundary_checks": 60
+    },
+    "fat32": {
+      "modes": [
+        {
+          "menu": 0,
+          "kbps": 100000,
+          "bytes_per_second": 12500000,
+          "seconds": 85,
+          "stock_seconds": 112,
+          "segment": 342
+        },
+        {
+          "menu": 4,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 283,
+          "segment": 1137
+        },
+        {
+          "menu": 5,
+          "kbps": 60000,
+          "bytes_per_second": 7500000,
+          "seconds": 142,
+          "stock_seconds": 304,
+          "segment": 571
+        },
+        {
+          "menu": 6,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 562,
+          "segment": 1137
+        },
+        {
+          "menu": 7,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 562,
+          "segment": 1137
+        },
+        {
+          "menu": 8,
+          "kbps": 15000,
+          "bytes_per_second": 1875000,
+          "seconds": 562,
+          "stock_seconds": 562,
+          "segment": 2254
+        },
+        {
+          "menu": 9,
+          "kbps": 9000,
+          "bytes_per_second": 1125000,
+          "seconds": 932,
+          "stock_seconds": 932,
+          "segment": 3736
+        },
+        {
+          "menu": 10,
+          "kbps": 9000,
+          "bytes_per_second": 1125000,
+          "seconds": 932,
+          "stock_seconds": 932,
+          "segment": 3736
+        },
+        {
+          "menu": 11,
+          "kbps": 24000,
+          "bytes_per_second": 3000000,
+          "seconds": 354,
+          "stock_seconds": 354,
+          "segment": 1421
+        },
+        {
+          "menu": 5,
+          "kbps": 60000,
+          "bytes_per_second": 7500000,
+          "seconds": 142,
+          "stock_seconds": 304,
+          "segment": 571
+        },
+        {
+          "menu": 0,
+          "kbps": 100000,
+          "bytes_per_second": 12500000,
+          "seconds": 85,
+          "stock_seconds": 112,
+          "segment": 342
+        }
+      ],
+      "boundary_checks": 60
+    },
+    "encoder_kbps": {
+      "0": 100000,
+      "5": 60000,
+      "6": 30000,
+      "7": 30000
+    }
+  },
+  "paired": {
+    "exfat": {
+      "modes": [
+        {
+          "menu": 0,
+          "kbps": 100000,
+          "bytes_per_second": 12500000,
+          "seconds": 85,
+          "stock_seconds": 112,
+          "segment": 342
+        },
+        {
+          "menu": 4,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 283,
+          "segment": 1137
+        },
+        {
+          "menu": 5,
+          "kbps": 60000,
+          "bytes_per_second": 7500000,
+          "seconds": 142,
+          "stock_seconds": 304,
+          "segment": 571
+        },
+        {
+          "menu": 6,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 562,
+          "segment": 1137
+        },
+        {
+          "menu": 7,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 562,
+          "segment": 1137
+        },
+        {
+          "menu": 8,
+          "kbps": 15000,
+          "bytes_per_second": 1875000,
+          "seconds": 562,
+          "stock_seconds": 562,
+          "segment": 2254
+        },
+        {
+          "menu": 9,
+          "kbps": 9000,
+          "bytes_per_second": 1125000,
+          "seconds": 931,
+          "stock_seconds": 931,
+          "segment": 3736
+        },
+        {
+          "menu": 10,
+          "kbps": 9000,
+          "bytes_per_second": 1125000,
+          "seconds": 931,
+          "stock_seconds": 931,
+          "segment": 3736
+        },
+        {
+          "menu": 11,
+          "kbps": 24000,
+          "bytes_per_second": 3000000,
+          "seconds": 354,
+          "stock_seconds": 354,
+          "segment": 1421
+        },
+        {
+          "menu": 5,
+          "kbps": 60000,
+          "bytes_per_second": 7500000,
+          "seconds": 142,
+          "stock_seconds": 304,
+          "segment": 571
+        },
+        {
+          "menu": 0,
+          "kbps": 100000,
+          "bytes_per_second": 12500000,
+          "seconds": 85,
+          "stock_seconds": 112,
+          "segment": 342
+        }
+      ],
+      "boundary_checks": 60
+    },
+    "fat32": {
+      "modes": [
+        {
+          "menu": 0,
+          "kbps": 100000,
+          "bytes_per_second": 12500000,
+          "seconds": 85,
+          "stock_seconds": 112,
+          "segment": 342
+        },
+        {
+          "menu": 4,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 283,
+          "segment": 1137
+        },
+        {
+          "menu": 5,
+          "kbps": 60000,
+          "bytes_per_second": 7500000,
+          "seconds": 142,
+          "stock_seconds": 304,
+          "segment": 571
+        },
+        {
+          "menu": 6,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 562,
+          "segment": 1137
+        },
+        {
+          "menu": 7,
+          "kbps": 30000,
+          "bytes_per_second": 3750000,
+          "seconds": 283,
+          "stock_seconds": 562,
+          "segment": 1137
+        },
+        {
+          "menu": 8,
+          "kbps": 15000,
+          "bytes_per_second": 1875000,
+          "seconds": 562,
+          "stock_seconds": 562,
+          "segment": 2254
+        },
+        {
+          "menu": 9,
+          "kbps": 9000,
+          "bytes_per_second": 1125000,
+          "seconds": 932,
+          "stock_seconds": 932,
+          "segment": 3736
+        },
+        {
+          "menu": 10,
+          "kbps": 9000,
+          "bytes_per_second": 1125000,
+          "seconds": 932,
+          "stock_seconds": 932,
+          "segment": 3736
+        },
+        {
+          "menu": 11,
+          "kbps": 24000,
+          "bytes_per_second": 3000000,
+          "seconds": 354,
+          "stock_seconds": 354,
+          "segment": 1421
+        },
+        {
+          "menu": 5,
+          "kbps": 60000,
+          "bytes_per_second": 7500000,
+          "seconds": 142,
+          "stock_seconds": 304,
+          "segment": 571
+        },
+        {
+          "menu": 0,
+          "kbps": 100000,
+          "bytes_per_second": 12500000,
+          "seconds": 85,
+          "stock_seconds": 112,
+          "segment": 342
+        }
+      ],
+      "boundary_checks": 60
+    },
+    "encoder_kbps": {
+      "0": 100000,
+      "5": 60000,
+      "6": 30000,
+      "7": 30000
+    }
+  },
+  "prior_encoder_kbps": {
+    "0": 76000,
+    "5": 28000,
+    "6": 15000,
+    "7": 15000
+  }
+}

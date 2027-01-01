@@ -87,7 +87,12 @@ def compare(prior, new, meta):
                 dest = meta['symbols'][name]
                 label, start = next((key, base_va) for key, base_va, group in (
                     ('af', tn.AF_START, tn.AF_HOOKS), ('ui', tn.UI_START, tn.UI_HOOKS),
-                    ('awb', tn.AWB_START, tn.AWB_HOOKS), ('movie', tn.MOVIE_START, tn.MOVIE_HOOKS)) if va in group)
+                    ('awb', tn.AWB_START, tn.AWB_HOOKS), ('movie', tn.MOVIE_START, tn.MOVIE_HOOKS),
+                    ('fhd', tn.FHD_START, tn.FHD_HOOKS), ('burst', tn.BURST_START, tn.BURST_HOOKS),
+                    ('meter', tn.METER_START, tn.METER_HOOKS),
+                    ('c_lens', tn.C_LENS_START, tn.C_LENS_HOOKS),
+                    ('video_rc', tn.RC_START, tn.RC_HOOKS),
+                    ('panorama', tn.PANO_START, tn.PANO_HOOKS)) if va in group)
                 size = meta[label+'_bytes']
                 assert start <= dest < start+size and not dest % 4
                 struct.pack_into('<I', want, va-base, op << 24 | ((dest-va-8) >> 2))
@@ -100,19 +105,25 @@ def compare(prior, new, meta):
             if meta.get('ui_bytes'):
                 assert tn.sha(af) == tn.V58_AF
                 for label, va, limit in (('ui', tn.UI_START, 256), ('awb', tn.AWB_START, 4096),
-                                         ('movie', tn.MOVIE_START, 12)):
+                                         ('movie', tn.MOVIE_START, 28 if meta.get('monitor_nr') else 12),
+                                         ('fhd', tn.FHD_START, 512), ('burst', tn.BURST_START, 396),
+                                         ('meter', tn.METER_START, 96), ('c_lens', tn.C_LENS_START, 404),
+                                         ('uhd', tn.UHD_START, 28), ('video_rc', tn.RC_START, tn.RC_SIZE),
+                                         ('panorama', tn.PANO_START, tn.PANO_SIZE)):
                     n = meta.get(label+'_bytes', 0)
                     if n:
                         start = va-base
                         payload = new[base][start:start+n]
                         assert len(payload) == n <= limit
+                        if label == 'movie':
+                            assert n == limit
                         assert tn.sha(payload) == meta[label+'_sha256']
                         want[start:start+n] = payload
         assert want == new[base], hex(base)
     print('[PASS] V57 MAIN delta:', len(hooks), 'branches and', meta['af_bytes'], 'AF bytes')
 
 
-def arm(stock, old, new, sym):
+def arm(stock, old, new, sym, monitor_nr=False):
     f3, prev, cur = map(AF, (stock, old, new))
     stable = changes = multiple = 0
     readings = ((0x3e1700, 1), (0x3e1714, 1), (0x3e0fac, 1), (0x3e1714, 2), (0x3d8020, 1))
@@ -171,7 +182,9 @@ def arm(stock, old, new, sym):
         native = gain.Probe(hw, old)
         native.cam.put(0x3d6cbc, tn.word(stock[0x2000], 0x3d6cbc))
     for kw in direct:
-        ref = native if 'movie_nr' in sym and kw.get('kind') == 3 else a
+        monitor = (monitor_nr and kw.get('pc', gain.CONFIG) == gain.CONFIG and
+                   kw.get('kind', 0) == 0 and kw.get('channel', 0) == 0)
+        ref = native if monitor or ('movie_nr' in sym and kw.get('kind') == 3) else a
         assert ref.run(750, **kw) == b.run(750, **kw) and ref.reads == b.reads, kw
     print('[PASS] AF stock traces:', stable, 'single changes:', changes, 'multiple:', multiple,
           'bypass/direct checks:', len(bypass), len(direct))
@@ -179,19 +192,8 @@ def arm(stock, old, new, sym):
                 bypass=len(bypass), direct=len(direct), new_global_stores=0)
 
 
-def focus_camera(image, digest, sym, mode, lens, module, fixed):
-    """Real settings, S1, AF, S1-up and monitor tasks; lens readiness and IRQs are synthetic."""
-    import camera
-    c = camera.Camera(file=str(image), card='exfat', verbose=False)
-    assert c.sha == digest
-    if module:
-        half.virtual_module(c, module.read_bytes())
-        mod = json.loads(module.with_name('symbols.json').read_bytes())
-    half.start_monitor(c, mode)
-    assert c.r32(0xc14c21e0) == int(bool(module))
-    if module:
-        assert c.call_gui(mod['tncs_match']) == 1 and c.r32(mod['sp_ready']) == 1
-        assert c.r32(0x262f8) == 0xeb000000 | ((mod['ext_tick_v']-0x26300) >> 2)
+def prepare_focus(c, mode, lens):
+    """Initialize the photo page, settings and simulated lens before sending S1."""
     c.skip(0xf479c, 'settings flash', ret=1)
     c.skip(0x2866c, 'UI acknowledgement', ret=0)
     c.call_gui(0x15960c)
@@ -214,6 +216,22 @@ def focus_camera(image, digest, sym, mode, lens, module, fixed):
     assert c.r8(FOCUS) == (2 if mode == 2 else 0)
     if mode != 2:
         assert c.r8(0xc140117c) == 1-mode
+
+
+def focus_camera(image, digest, sym, mode, lens, module, fixed):
+    """Real settings, S1, AF, S1-up and monitor tasks; lens readiness and IRQs are synthetic."""
+    import camera
+    c = camera.Camera(file=str(image), card='exfat', verbose=False)
+    assert c.sha == digest
+    if module:
+        half.virtual_module(c, module.read_bytes())
+        mod = json.loads(module.with_name('symbols.json').read_bytes())
+    half.start_monitor(c, mode)
+    assert c.r32(0xc14c21e0) == int(bool(module))
+    if module:
+        assert c.call_gui(mod['tncs_match']) == 1 and c.r32(mod['sp_ready']) == 1
+        assert c.r32(0x262f8) == 0xeb000000 | ((mod['ext_tick_v']-0x26300) >> 2)
+    prepare_focus(c, mode, lens)
 
     events, rows, writes = [], [], []
     observe = c.log_w
@@ -359,7 +377,8 @@ def main():
     stock, old, new = (gain.isp.decode(mc, buf) for buf in (base, prior, raw))
     compare(old, new, meta)
     report = dict(model='Offline ARM. Synthetic gains; no ISP pixels or DMA timing.', firmware=meta['sha256'],
-                  prior=tncs_adapter.IMAGE, region=tn.V57_REGION, arm=arm(stock, old, new, meta['symbols']))
+                  prior=tncs_adapter.IMAGE, region=tn.V57_REGION,
+                  arm=arm(stock, old, new, meta['symbols'], bool(meta.get('monitor_nr'))))
     (out/'af_arm.json').write_text(json.dumps(report, indent=2)+'\n', encoding='utf8')
 
 

@@ -1,0 +1,181 @@
+{
+  "scope": "Offline V61 recording profiles. M1_VIDEO_IMAGE and M1_PEAK_BUILD required.\n\nObserve still/movie sensor window requests and native ISP and encoder setup.\nThe model has no optics. PyAV supplies synthetic AVC/AAC to the ARM MP4\nwriters and checks a remuxed file, not physical field of view or bitrate.\n",
+  "firmware": "2424ad25536583a2ec1b5497502ce6a38b47acc53fa4c9da64618358acb3bf16",
+  "module": "526a78795a28bca72a0560448b56483ec497c48d6be8880171248119e7aeb5e5",
+  "still_window": [
+    100,
+    5300,
+    51,
+    3953
+  ],
+  "acquisition": {
+    "fhd": {
+      "sensor": 6,
+      "slot": 3,
+      "window": [
+        100,
+        5300,
+        81,
+        3011
+      ],
+      "isp_profile": "0x6c",
+      "processing": [
+        2856,
+        1606
+      ],
+      "output": [
+        1920,
+        1080
+      ],
+      "target_kbps": 30000,
+      "mp4": {
+        "menu": 6,
+        "fps": 30,
+        "coded": [
+          1920,
+          1080
+        ],
+        "decoded": [
+          1920,
+          1080
+        ],
+        "all_pixels_equal": true,
+        "audio_samples": 1600
+      }
+    },
+    "uhd": {
+      "sensor": 6,
+      "slot": 3,
+      "window": [
+        100,
+        5300,
+        81,
+        3011
+      ],
+      "isp_profile": "0x77",
+      "processing": [
+        3840,
+        2160
+      ],
+      "output": [
+        3840,
+        2160
+      ],
+      "target_kbps": 100000,
+      "mp4": {
+        "menu": 0,
+        "fps": 30,
+        "coded": [
+          3840,
+          2160
+        ],
+        "decoded": [
+          3840,
+          2160
+        ],
+        "all_pixels_equal": true,
+        "audio_samples": 1600
+      }
+    }
+  },
+  "mp4": [
+    {
+      "menu": 5,
+      "fps": 60,
+      "coded": [
+        1920,
+        1080
+      ],
+      "decoded": [
+        1920,
+        1080
+      ],
+      "all_pixels_equal": true,
+      "audio_samples": 800
+    },
+    {
+      "menu": 6,
+      "fps": 30,
+      "coded": [
+        1920,
+        1080
+      ],
+      "decoded": [
+        1920,
+        1080
+      ],
+      "all_pixels_equal": true,
+      "audio_samples": 1600
+    },
+    {
+      "menu": 7,
+      "fps": 24,
+      "coded": [
+        1920,
+        1080
+      ],
+      "decoded": [
+        1920,
+        1080
+      ],
+      "all_pixels_equal": true,
+      "audio_samples": 2000
+    },
+    {
+      "menu": 0,
+      "fps": 30,
+      "coded": [
+        3840,
+        2160
+      ],
+      "decoded": [
+        3840,
+        2160
+      ],
+      "all_pixels_equal": true,
+      "audio_samples": 1600
+    },
+    {
+      "menu": 8,
+      "fps": 60,
+      "coded": [
+        1280,
+        720
+      ],
+      "decoded": [
+        1280,
+        720
+      ],
+      "all_pixels_equal": true,
+      "audio_samples": 800
+    },
+    {
+      "menu": 9,
+      "fps": 30,
+      "coded": [
+        1280,
+        720
+      ],
+      "decoded": [
+        1280,
+        720
+      ],
+      "all_pixels_equal": true,
+      "audio_samples": 1600
+    },
+    {
+      "menu": 10,
+      "fps": 24,
+      "coded": [
+        1280,
+        720
+      ],
+      "decoded": [
+        1280,
+        720
+      ],
+      "all_pixels_equal": true,
+      "audio_samples": 2000
+    }
+  ]
+}

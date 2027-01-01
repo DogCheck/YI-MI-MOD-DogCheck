@@ -1,0 +1,2752 @@
+{
+  "scope": "V61 main firmware: virtual panorama writer and playback. No physical stitch, JPEG or scaler hardware.",
+  "firmware": "2424ad25536583a2ec1b5497502ce6a38b47acc53fa4c9da64618358acb3bf16",
+  "prior": "ebd6c62a94f5509ba8c64c840daec120052d4944c25d5eaacf31d9f0a76124af",
+  "guard_checks": 6,
+  "captures": [
+    {
+      "card": "exfat",
+      "module": false,
+      "direction": 1,
+      "large": false,
+      "main": [
+        7440,
+        1280
+      ],
+      "bytes": 217338,
+      "mp_entries": 1,
+      "main_scan_sha256": "7086928990874f91977aa9e7b7c44edbd78756b073fe3fb3cd7da5bc74289c8d",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ]
+      },
+      "next": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              7440,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            76,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          110,
+          450,
+          187
+        ]
+      }
+    },
+    {
+      "card": "exfat",
+      "module": false,
+      "direction": 2,
+      "large": false,
+      "main": [
+        7440,
+        1280
+      ],
+      "bytes": 217338,
+      "mp_entries": 1,
+      "main_scan_sha256": "7086928990874f91977aa9e7b7c44edbd78756b073fe3fb3cd7da5bc74289c8d",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ]
+      },
+      "next": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              7440,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            76,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          110,
+          450,
+          187
+        ]
+      }
+    },
+    {
+      "card": "exfat",
+      "module": false,
+      "direction": 3,
+      "large": false,
+      "main": [
+        1680,
+        7440
+      ],
+      "bytes": 275463,
+      "mp_entries": 1,
+      "main_scan_sha256": "f81239b3cb6007d2e2d9246d2668e12f8c09440bea4b89d82136fbe23efd717a",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              7440
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            68,
+            300,
+            652,
+            0
+          ]
+        ],
+        "rectangle": [
+          191,
+          0,
+          258,
+          298
+        ]
+      }
+    },
+    {
+      "card": "exfat",
+      "module": false,
+      "direction": 4,
+      "large": false,
+      "main": [
+        1680,
+        7440
+      ],
+      "bytes": 275463,
+      "mp_entries": 1,
+      "main_scan_sha256": "f81239b3cb6007d2e2d9246d2668e12f8c09440bea4b89d82136fbe23efd717a",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              7440
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            68,
+            300,
+            652,
+            0
+          ]
+        ],
+        "rectangle": [
+          191,
+          0,
+          258,
+          298
+        ]
+      }
+    },
+    {
+      "card": "exfat",
+      "module": false,
+      "direction": 1,
+      "large": true,
+      "main": [
+        14880,
+        1280
+      ],
+      "bytes": 403338,
+      "mp_entries": 1,
+      "main_scan_sha256": "adac1415072252e45dc38f25a67555b5cd0cb0ead81d91e324ba76a4eefc28a7",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ]
+      },
+      "next": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              14880,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            40,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          130,
+          450,
+          168
+        ]
+      }
+    },
+    {
+      "card": "exfat",
+      "module": false,
+      "direction": 2,
+      "large": true,
+      "main": [
+        14880,
+        1280
+      ],
+      "bytes": 403338,
+      "mp_entries": 1,
+      "main_scan_sha256": "adac1415072252e45dc38f25a67555b5cd0cb0ead81d91e324ba76a4eefc28a7",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ]
+      },
+      "next": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              14880,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            40,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          130,
+          450,
+          168
+        ]
+      }
+    },
+    {
+      "card": "exfat",
+      "module": false,
+      "direction": 3,
+      "large": true,
+      "main": [
+        1680,
+        14880
+      ],
+      "bytes": 519588,
+      "mp_entries": 1,
+      "main_scan_sha256": "ae7ca6bdb92706b7fff4c3ebcbcb66e6c6c030497860c2531d1339ba7ecb8f42",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              14880
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            32,
+            300,
+            688,
+            0
+          ]
+        ],
+        "rectangle": [
+          208,
+          0,
+          241,
+          298
+        ]
+      }
+    },
+    {
+      "card": "exfat",
+      "module": false,
+      "direction": 4,
+      "large": true,
+      "main": [
+        1680,
+        14880
+      ],
+      "bytes": 519588,
+      "mp_entries": 1,
+      "main_scan_sha256": "ae7ca6bdb92706b7fff4c3ebcbcb66e6c6c030497860c2531d1339ba7ecb8f42",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              14880
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            32,
+            300,
+            688,
+            0
+          ]
+        ],
+        "rectangle": [
+          208,
+          0,
+          241,
+          298
+        ]
+      }
+    },
+    {
+      "card": "fat32",
+      "module": false,
+      "direction": 1,
+      "large": false,
+      "main": [
+        7440,
+        1280
+      ],
+      "bytes": 217338,
+      "mp_entries": 1,
+      "main_scan_sha256": "7086928990874f91977aa9e7b7c44edbd78756b073fe3fb3cd7da5bc74289c8d",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ]
+      },
+      "next": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              7440,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            76,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          110,
+          450,
+          187
+        ]
+      }
+    },
+    {
+      "card": "fat32",
+      "module": false,
+      "direction": 2,
+      "large": false,
+      "main": [
+        7440,
+        1280
+      ],
+      "bytes": 217338,
+      "mp_entries": 1,
+      "main_scan_sha256": "7086928990874f91977aa9e7b7c44edbd78756b073fe3fb3cd7da5bc74289c8d",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ]
+      },
+      "next": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              7440,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            76,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          110,
+          450,
+          187
+        ]
+      }
+    },
+    {
+      "card": "fat32",
+      "module": false,
+      "direction": 3,
+      "large": false,
+      "main": [
+        1680,
+        7440
+      ],
+      "bytes": 275463,
+      "mp_entries": 1,
+      "main_scan_sha256": "f81239b3cb6007d2e2d9246d2668e12f8c09440bea4b89d82136fbe23efd717a",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              7440
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            68,
+            300,
+            652,
+            0
+          ]
+        ],
+        "rectangle": [
+          191,
+          0,
+          258,
+          298
+        ]
+      }
+    },
+    {
+      "card": "fat32",
+      "module": false,
+      "direction": 4,
+      "large": false,
+      "main": [
+        1680,
+        7440
+      ],
+      "bytes": 275463,
+      "mp_entries": 1,
+      "main_scan_sha256": "f81239b3cb6007d2e2d9246d2668e12f8c09440bea4b89d82136fbe23efd717a",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              7440
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            68,
+            300,
+            652,
+            0
+          ]
+        ],
+        "rectangle": [
+          191,
+          0,
+          258,
+          298
+        ]
+      }
+    },
+    {
+      "card": "fat32",
+      "module": false,
+      "direction": 1,
+      "large": true,
+      "main": [
+        14880,
+        1280
+      ],
+      "bytes": 403338,
+      "mp_entries": 1,
+      "main_scan_sha256": "adac1415072252e45dc38f25a67555b5cd0cb0ead81d91e324ba76a4eefc28a7",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ]
+      },
+      "next": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              14880,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            40,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          130,
+          450,
+          168
+        ]
+      }
+    },
+    {
+      "card": "fat32",
+      "module": false,
+      "direction": 2,
+      "large": true,
+      "main": [
+        14880,
+        1280
+      ],
+      "bytes": 403338,
+      "mp_entries": 1,
+      "main_scan_sha256": "adac1415072252e45dc38f25a67555b5cd0cb0ead81d91e324ba76a4eefc28a7",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ]
+      },
+      "next": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              14880,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            40,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          130,
+          450,
+          168
+        ]
+      }
+    },
+    {
+      "card": "fat32",
+      "module": false,
+      "direction": 3,
+      "large": true,
+      "main": [
+        1680,
+        14880
+      ],
+      "bytes": 519588,
+      "mp_entries": 1,
+      "main_scan_sha256": "ae7ca6bdb92706b7fff4c3ebcbcb66e6c6c030497860c2531d1339ba7ecb8f42",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              14880
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            32,
+            300,
+            688,
+            0
+          ]
+        ],
+        "rectangle": [
+          208,
+          0,
+          241,
+          298
+        ]
+      }
+    },
+    {
+      "card": "fat32",
+      "module": false,
+      "direction": 4,
+      "large": true,
+      "main": [
+        1680,
+        14880
+      ],
+      "bytes": 519588,
+      "mp_entries": 1,
+      "main_scan_sha256": "ae7ca6bdb92706b7fff4c3ebcbcb66e6c6c030497860c2531d1339ba7ecb8f42",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              14880
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            32,
+            300,
+            688,
+            0
+          ]
+        ],
+        "rectangle": [
+          208,
+          0,
+          241,
+          298
+        ]
+      }
+    },
+    {
+      "card": "exfat",
+      "module": true,
+      "direction": 1,
+      "large": false,
+      "main": [
+        7440,
+        1280
+      ],
+      "bytes": 217338,
+      "mp_entries": 1,
+      "main_scan_sha256": "7086928990874f91977aa9e7b7c44edbd78756b073fe3fb3cd7da5bc74289c8d",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ]
+      },
+      "next": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              7440,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            76,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          110,
+          450,
+          187
+        ]
+      }
+    },
+    {
+      "card": "fat32",
+      "module": true,
+      "direction": 4,
+      "large": true,
+      "main": [
+        1680,
+        14880
+      ],
+      "bytes": 519588,
+      "mp_entries": 1,
+      "main_scan_sha256": "ae7ca6bdb92706b7fff4c3ebcbcb66e6c6c030497860c2531d1339ba7ecb8f42",
+      "matches_prior_scan_and_thumb": true,
+      "first": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              14880
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            32,
+            300,
+            688,
+            0
+          ]
+        ],
+        "rectangle": [
+          208,
+          0,
+          241,
+          298
+        ]
+      }
+    }
+  ],
+  "modules": {
+    "unchanged": "ba00a564be20558802186a77bd2b2cf4e287b8eddb35ff19cacbf68a52839ef7",
+    "previous_fix": "2d37b9637e2c3caaeca38c2af5bd7071eabaa4253e99b4c2d4002e03aa98ef34"
+  },
+  "geometry": [
+    {
+      "main": [
+        7440,
+        1280
+      ],
+      "embedded": [
+        1440,
+        1080
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ]
+      },
+      "old_first": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ]
+      },
+      "next": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            123,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              7440,
+              1280
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "old_next": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          0,
+          178,
+          719,
+          301
+        ]
+      },
+      "info": {
+        "decoded": [
+          7440,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            76,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          110,
+          450,
+          187
+        ]
+      },
+      "old_info": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            396,
+            300,
+            324,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          110,
+          450,
+          187
+        ]
+      }
+    },
+    {
+      "main": [
+        14880,
+        1280
+      ],
+      "embedded": [
+        1440,
+        1080
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ]
+      },
+      "next": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            61,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          209,
+          719,
+          270
+        ]
+      },
+      "info": {
+        "decoded": [
+          14880,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            40,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          130,
+          450,
+          168
+        ]
+      }
+    },
+    {
+      "main": [
+        1680,
+        7440
+      ],
+      "embedded": [
+        1440,
+        1080
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            108,
+            480,
+            306,
+            306
+          ]
+        ],
+        "rectangle": [
+          305,
+          0,
+          413,
+          479
+        ]
+      },
+      "info": {
+        "decoded": [
+          1680,
+          7440
+        ],
+        "scaled": [
+          [
+            68,
+            300,
+            652,
+            0
+          ]
+        ],
+        "rectangle": [
+          191,
+          0,
+          258,
+          298
+        ]
+      }
+    },
+    {
+      "main": [
+        1680,
+        14880
+      ],
+      "embedded": [
+        1440,
+        1080
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ]
+      },
+      "old_first": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            54,
+            480,
+            334,
+            332
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              1680,
+              14880
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "old_next": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          332,
+          0,
+          386,
+          479
+        ]
+      },
+      "info": {
+        "decoded": [
+          1680,
+          14880
+        ],
+        "scaled": [
+          [
+            32,
+            300,
+            688,
+            0
+          ]
+        ],
+        "rectangle": [
+          208,
+          0,
+          241,
+          298
+        ]
+      },
+      "old_info": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            396,
+            300,
+            324,
+            0
+          ]
+        ],
+        "rectangle": [
+          208,
+          0,
+          241,
+          298
+        ]
+      }
+    },
+    {
+      "main": [
+        5760,
+        1080
+      ],
+      "embedded": [
+        1440,
+        1080
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          5760,
+          1080
+        ],
+        "scaled": [
+          [
+            720,
+            135,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          172,
+          719,
+          306
+        ]
+      },
+      "next": {
+        "decoded": [
+          5760,
+          1080
+        ],
+        "scaled": [
+          [
+            720,
+            135,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          172,
+          719,
+          306
+        ]
+      },
+      "info": {
+        "decoded": [
+          5760,
+          1080
+        ],
+        "scaled": [
+          [
+            452,
+            84,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          107,
+          450,
+          191
+        ]
+      }
+    },
+    {
+      "main": [
+        4096,
+        1280
+      ],
+      "embedded": [
+        1440,
+        1080
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          4096,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            225,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          127,
+          719,
+          351
+        ]
+      },
+      "old_first": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          0,
+          127,
+          719,
+          351
+        ]
+      },
+      "next": {
+        "decoded": [
+          4096,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            225,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          127,
+          719,
+          351
+        ]
+      },
+      "old_next": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          0,
+          127,
+          719,
+          351
+        ]
+      },
+      "info": {
+        "decoded": [
+          4096,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            140,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          79,
+          450,
+          219
+        ]
+      },
+      "old_info": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            396,
+            300,
+            324,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          79,
+          450,
+          219
+        ]
+      }
+    },
+    {
+      "main": [
+        1680,
+        4096
+      ],
+      "embedded": [
+        1440,
+        1080
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          1680,
+          4096
+        ],
+        "scaled": [
+          [
+            196,
+            480,
+            262,
+            262
+          ]
+        ],
+        "rectangle": [
+          261,
+          0,
+          457,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1680,
+          4096
+        ],
+        "scaled": [
+          [
+            196,
+            480,
+            262,
+            262
+          ]
+        ],
+        "rectangle": [
+          261,
+          0,
+          457,
+          479
+        ]
+      },
+      "info": {
+        "decoded": [
+          1680,
+          4096
+        ],
+        "scaled": [
+          [
+            124,
+            300,
+            596,
+            0
+          ]
+        ],
+        "rectangle": [
+          164,
+          0,
+          286,
+          298
+        ]
+      }
+    },
+    {
+      "main": [
+        4096,
+        1280
+      ],
+      "embedded": null,
+      "fast": false,
+      "first": {
+        "decoded": [
+          4096,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            225,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          127,
+          719,
+          351
+        ]
+      },
+      "next": {
+        "decoded": [
+          4096,
+          1280
+        ],
+        "scaled": [
+          [
+            720,
+            225,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          127,
+          719,
+          351
+        ]
+      },
+      "info": {
+        "decoded": [
+          4096,
+          1280
+        ],
+        "scaled": [
+          [
+            452,
+            140,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          79,
+          450,
+          219
+        ]
+      }
+    },
+    {
+      "main": [
+        5184,
+        2168
+      ],
+      "embedded": [
+        1440,
+        600
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          5184,
+          2168
+        ],
+        "scaled": [
+          [
+            720,
+            301,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          89,
+          719,
+          389
+        ]
+      },
+      "next": {
+        "decoded": [
+          5184,
+          2168
+        ],
+        "scaled": [
+          [
+            720,
+            301,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          89,
+          719,
+          389
+        ]
+      },
+      "info": {
+        "decoded": [
+          5184,
+          2168
+        ],
+        "scaled": [
+          [
+            452,
+            188,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          55,
+          450,
+          243
+        ]
+      }
+    },
+    {
+      "main": [
+        5184,
+        3888
+      ],
+      "embedded": [
+        1440,
+        1080
+      ],
+      "fast": true,
+      "first": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          40,
+          0,
+          678,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          40,
+          0,
+          678,
+          479
+        ],
+        "zoom": {
+          "decoded": [
+            [
+              5184,
+              3888
+            ]
+          ],
+          "status": 1
+        }
+      },
+      "info": {
+        "decoded": [
+          1440,
+          1080
+        ],
+        "scaled": [
+          [
+            396,
+            300,
+            324,
+            0
+          ]
+        ],
+        "rectangle": [
+          26,
+          0,
+          423,
+          298
+        ]
+      }
+    },
+    {
+      "main": [
+        5184,
+        3456
+      ],
+      "embedded": [
+        1440,
+        960
+      ],
+      "fast": true,
+      "first": {
+        "decoded": [
+          1440,
+          960
+        ],
+        "scaled": [
+          [
+            720,
+            480,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          0,
+          718,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          1440,
+          960
+        ],
+        "scaled": [
+          [
+            720,
+            480,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          0,
+          718,
+          479
+        ]
+      },
+      "info": {
+        "decoded": [
+          1440,
+          960
+        ],
+        "scaled": [
+          [
+            448,
+            300,
+            272,
+            0
+          ]
+        ],
+        "rectangle": [
+          1,
+          0,
+          448,
+          298
+        ]
+      }
+    },
+    {
+      "main": [
+        3840,
+        2160
+      ],
+      "embedded": [
+        1536,
+        864
+      ],
+      "fast": true,
+      "first": {
+        "decoded": [
+          1536,
+          864
+        ],
+        "scaled": [
+          [
+            720,
+            405,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          37,
+          719,
+          441
+        ]
+      },
+      "next": {
+        "decoded": [
+          1536,
+          864
+        ],
+        "scaled": [
+          [
+            720,
+            405,
+            0,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          37,
+          719,
+          441
+        ]
+      },
+      "info": {
+        "decoded": [
+          1536,
+          864
+        ],
+        "scaled": [
+          [
+            452,
+            252,
+            268,
+            0
+          ]
+        ],
+        "rectangle": [
+          0,
+          22,
+          450,
+          275
+        ]
+      }
+    },
+    {
+      "main": [
+        3456,
+        3456
+      ],
+      "embedded": [
+        1080,
+        1080
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          3456,
+          3456
+        ],
+        "scaled": [
+          [
+            480,
+            480,
+            120,
+            120
+          ]
+        ],
+        "rectangle": [
+          120,
+          0,
+          599,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          3456,
+          3456
+        ],
+        "scaled": [
+          [
+            480,
+            480,
+            120,
+            120
+          ]
+        ],
+        "rectangle": [
+          120,
+          0,
+          599,
+          479
+        ]
+      },
+      "info": {
+        "decoded": [
+          3456,
+          3456
+        ],
+        "scaled": [
+          [
+            300,
+            300,
+            420,
+            0
+          ]
+        ],
+        "rectangle": [
+          76,
+          0,
+          374,
+          298
+        ]
+      }
+    },
+    {
+      "main": [
+        3840,
+        2880
+      ],
+      "embedded": [
+        2048,
+        1536
+      ],
+      "fast": false,
+      "first": {
+        "decoded": [
+          3840,
+          2880
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          40,
+          0,
+          678,
+          479
+        ]
+      },
+      "next": {
+        "decoded": [
+          3840,
+          2880
+        ],
+        "scaled": [
+          [
+            640,
+            480,
+            40,
+            40
+          ]
+        ],
+        "rectangle": [
+          40,
+          0,
+          678,
+          479
+        ]
+      },
+      "info": {
+        "decoded": [
+          3840,
+          2880
+        ],
+        "scaled": [
+          [
+            396,
+            300,
+            324,
+            0
+          ]
+        ],
+        "rectangle": [
+          26,
+          0,
+          423,
+          298
+        ]
+      }
+    }
+  ],
+  "old_file": {
+    "main": [
+      7440,
+      1280
+    ],
+    "prior": {
+      "decoded": [
+        1440,
+        1080
+      ],
+      "scaled": [
+        [
+          396,
+          300,
+          324,
+          0
+        ]
+      ],
+      "rectangle": [
+        0,
+        110,
+        450,
+        187
+      ]
+    },
+    "corrected": {
+      "decoded": [
+        7440,
+        1280
+      ],
+      "scaled": [
+        [
+          452,
+          76,
+          268,
+          0
+        ]
+      ],
+      "rectangle": [
+        0,
+        110,
+        450,
+        187
+      ]
+    }
+  }
+}

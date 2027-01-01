@@ -112,6 +112,65 @@ MOVIE_START = AWB_START + 1852
 MOVIE_HOOKS = {
     0x3d6cb8: (0x3d6ccc, 0xeb001948, 0xeb, 'movie_nr'),
 }
+V60_IMAGE = 'bda053dfd1ea6b428f4598c5441ae44543cc0aaf8a1a1b181ec403d546a88ac6'
+V61_UI = '1c6b2d77065270395cda55cef6de7ee17f43a58775732e846d82a12c5d38ad96'
+V61_NR = '900b0ec3ffaee3ecda80b90e1a3fdb03d6c6262967ff2243146b902c8ea3b42b'
+V61_IMAGE = '06e05fb1b9cbcad85d629016cd677eed871111054539f4ba6b5dbd14e2c66a89'
+FHD_START = MOVIE_START + 28
+FHD_HOOKS = {
+    0x11b1c4: (0x11b198, 0xebfdb245, 0xeb, 'fhd_kbps'),
+    0x7fbbc: (0x7fb78, 0xeb001e2e, 0xeb, 'fhd_card_seconds'),
+    0x86150: (0x86100, 0xebffff9a, 0xeb, 'fhd_seconds'),
+    0x8753c: (0x874ec, 0xebfffa9f, 0xeb, 'fhd_seconds'),
+}
+FHD_SYMS = dict(stock_kbps=0x87ae0, stock_card=0x8747c, stock_seconds=0x85fc0,
+                zero_words=0x18df4c, bytes_tail=0x11b798, seconds_tail=0x8602c)
+FHD_IMAGE = '2749452a420ee89ae9675d7eb30e7a2c7d7e4391c35168ffc5e726430ffe39ff'
+BURST_START = FHD_START + 292
+BURST_HOOKS = {0x11ffcc: (0x11ffa0, 0xeb08d72d, 0xeb, 'wb_frame')}
+BURST_AWB = '5b5c5be3237aa0cede6248a12bcc9bce312234e0a83182b8ed53ed579567d1e7'
+BURST_SHA = '7f7bbfb3c90302215a006610842c3e308b46f4f33fe8ca4ba5dd68c4fdca18b5'
+METER_START = BURST_START + 396
+METER_HOOKS = {0x374ad4: (0x374aa8, 0x3affffe0, 0x3a, 'meter_sparse')}
+METER_SHA = 'a3f12502fbac38301957866980b3a8aad7471cc260a2f38a7de294b80cdfe2ab'
+BURST_IMAGE = '595b62bfafe410d4c2d81f92a4df3e65795e967ac128265aead897b485e6d1d2'
+C_LENS_START = METER_START + 96
+C_LENS_SHA = '0aa9607cf42a87cc48567cf4bea64f5d8f9fe2df579a6679ba9e9a8e033d9cc6'
+UHD_START = C_LENS_START + 404
+UHD_VIDEO_SHA = '75c10e2b84e7a3412ec9b91565183a777364b984741b4fe4d8d1eb478d672639'
+UHD_SHA = 'ec4ba339ae7f5f67962de2a4a5b6cfd82bfece6a82b52b54cd8dc33bb8a7ea46'
+UHD_IMAGE = '43aab8acf52b84ecba138b02ed0617760c0e8dd340ba3be4bdb9608caec2a1e3'
+RC_START = UHD_START + 28
+RC_HOOKS = {0x410f34: (0x410f0c, 0xe5971000, 0xea, 'video_rc')}
+RC_SIZE = 272
+RC_SHA = '6e89c1fd91d6d9281d29ded79edbda439b1f5854e87032704d4bc78307ecc9da'
+RC_IMAGE = 'ebd6c62a94f5509ba8c64c840daec120052d4944c25d5eaacf31d9f0a76124af'
+PANO_START = RC_START + RC_SIZE
+PANO_SIZE = 208
+PANO_SHA = 'f9ae7cc29c0bfe7d265cb11a3453ef24a22a59a3b4226a77ef8b74515d194f49'
+PANO_HOOKS = {
+    0xfa1b4: (0xfa184, 0xeb089a28, 0xeb, 'pano_pack'),
+    0x2832e4: (0x2832a4, 0xe92d4010, 0xea, 'pano_preview'),
+}
+C_LENS_HOOKS = {
+    0x127738: (0x127700, 0xeb009bde, 0xeb, 'c_present'),
+    0x12a35c: (0x12a324, 0xeb0090d5, 0xeb, 'c_present'),
+    0x12acb8: (0x12ac80, 0xeb008e7e, 0xeb, 'c_present'),
+    0x12ca14: (0x12c9dc, 0xeb008727, 0xeb, 'c_present'),
+    0x1613b0: (0x16136c, 0xe92d4010, 0xea, 'c_supported'),
+    0x165d4c: (0x165d10, 0xebffec5e, 0xeb, 'c_thumbnail'),
+    0x1615a4: (0x161560, 0xe3a02080, 0xea, 'c_validate'),
+    0x162378: (0x162330, 0xe3a07000, 0xea, 'c_aperture'),
+    0x161cd4: (0x161c8c, 0xe3500002, 0xea, 'c_default'),
+    0x161e3c: (0x161df4, 0xe3570002, 0xea, 'c_initial'),
+    0x161f30: (0x161ee8, 0x0a000015, 0xea, 'c_keep'),
+    0x165ff8: (0x165fbc, 0xe2801004, 0xea, 'c_compare'),
+}
+C_LENS_SYMS = dict(stock_present=0x14e6b8, stock_supported=0x1613b4, stock_match_file=0x160ecc,
+                   stock_validate=0x1615a8, check_exposure=0x161638, stock_aperture=0x16237c,
+                   aperture_args=0x162380, stock_default=0x161cd8, initial_zoom=0x161e44,
+                   stock_initial=0x161e40, keep_selection=0x161f8c, stock_reselect=0x161f34,
+                   compare_paths=0x165ffc, apply_selection=0x166010)
 
 
 def image_hooks(meta):
@@ -122,7 +181,29 @@ def image_hooks(meta):
         hooks = V57_HOOKS | AF_HOOKS | (UI_HOOKS if meta.get('ui_bytes') else {})
         if meta.get('awb_bytes'):
             hooks |= AWB_HOOKS
-        return hooks | MOVIE_HOOKS if meta.get('movie_bytes') else hooks
+        if meta.get('movie_bytes'):
+            hooks |= MOVIE_HOOKS
+        if meta.get('fhd_bytes'):
+            require(meta.get('monitor_nr') and meta['movie_bytes'] == 28, 'FHD needs the V61 base')
+            hooks |= FHD_HOOKS
+        if meta.get('burst_bytes'):
+            require(meta.get('fhd_bytes') == 292, 'Burst WB needs the V61 FHD base')
+            hooks |= BURST_HOOKS
+        if meta.get('meter_bytes'):
+            require(meta.get('burst_bytes') == 396, 'Unexpected WB slot before sparse metering')
+            hooks |= METER_HOOKS
+        if meta.get('c_lens_bytes'):
+            require(meta.get('meter_bytes') == 96, 'C templates require V61 BurstFast')
+            hooks |= C_LENS_HOOKS
+        if meta.get('uhd_bytes'):
+            require(meta.get('c_lens_bytes') == 404, '4K100 requires the C template build')
+        if meta.get('video_rc_bytes'):
+            require(meta.get('uhd_bytes') == 28, 'Encoder tuning requires the 4K100 profiles')
+            hooks |= RC_HOOKS
+        if meta.get('panorama_bytes'):
+            require(meta.get('video_rc_bytes') == RC_SIZE, 'Panorama requires the VideoRC base')
+            hooks |= PANO_HOOKS
+        return hooks
     return V57_HOOKS if meta['header'] == AUTHOR else F3_HOOKS
 
 
@@ -159,9 +240,11 @@ def compare31(mc, refs, text, hooks=HOOKS):
 
     sites = {a: v[0] for a, v in hooks.items()}
     sites[0x3cdb40] = 0x3cdb38
-    old_bl = {0x5a494: 0xeb04fa92, 0x3cdb40: 0xeb0162ec, 0x3ce15c: 0xebf6fe7d,
-              0x7d154: 0xeb0b6127, 0x3ce10c: 0xebf70760,
-              0x3d70d4: 0xeb010935, 0x3d704c: 0xeb010946,
+    old_bl = {0x5a494: 0xeb04fa92, 0x3cdb40: 0xeb0162ec, 0x3ce15c: 0xebf6fe7d, 0xfa1b4: 0xeb089a1d,
+              0x127738: 0xeb009bdb, 0x12a35c: 0xeb0090d2, 0x12acb8: 0xeb008e7b,
+              0x12ca14: 0xeb008724, 0x165d4c: 0xebffec5c,
+              0x7d154: 0xeb0b6127, 0x3ce10c: 0xebf70760, 0x11b1c4: 0xebfdb23c, 0x7fbbc: 0xeb001e2b,
+              0x3d70d4: 0xeb010935, 0x3d704c: 0xeb010946, 0x11ffcc: 0xeb08d721,
               0x3d7928: 0xeb011850, 0x3d7948: 0xeb011b57, 0x3d6ac0: 0xeb01220c}
     for va, prev in sites.items():
         require(all(masked(text, va+i) == masked(old, prev+i)
@@ -331,6 +414,14 @@ def build(args):
     require(not args.ui_sync or args.af, 'UI synchronization requires --af')
     require(not args.awb_spec or args.ui_sync, 'V59 AWB requires --ui-sync')
     require(not args.movie or args.awb_spec, 'V60 movie NR requires the full V59 --awb-spec build')
+    require(not args.v61 or args.movie, 'V61 requires the full V60 --movie build')
+    require(not args.fhd or args.v61, 'FHD bitrate override requires --v61')
+    require(not args.burst_awb or args.fhd, 'Burst AWB requires --fhd')
+    require(not args.fast_meter or args.burst_awb, 'Fast meter requires --burst-awb')
+    require(not args.c_any_lens or args.fast_meter, 'C templates require --fast-meter')
+    require(not args.uhd100 or args.c_any_lens, '4K100 requires --c-any-lens')
+    require(not args.video_rc or args.uhd100, 'Encoder tuning requires --uhd100')
+    require(not args.panorama or args.video_rc, 'Panorama requires --video-rc')
     hooks = V57_HOOKS if v57 else F3_HOOKS if args.f3 else HOOKS
     state = F3_STATE if args.f3 else STATE
     orig = (upstream/('work/32plus_orig/firmware.bin' if args.f3 else 'official/firmware_3.2-cn.bin')).read_bytes()
@@ -380,48 +471,167 @@ def build(args):
     if args.ui_sync:
         require(sha(af.data) == V58_AF and AREA+len(blob) == UI_START, 'V58 AF changed')
         ui = cc.build([str(ROOT/'src/firmware/tncs_ui_sync.S')], UI_START, UI_SYMS,
+                      defines={'TNCS_V61': '1'} if args.v61 else {},
                       keep=sorted({v[3] for v in UI_HOOKS.values()}))
         require(not ui.bss[1] and 0 < len(ui.data) <= 256, 'UI sync code overflow')
         (out/'build/ui_sync.lst').write_text(cc.listing(ui), encoding='ascii')
         symbols.update({k: v for k, v in ui.sym.items() if k.startswith('ui_')})
-        blob += ui.data
+        # Reserve the original slot so neither AWB nor movie entry points move.
+        ui_slot = ui.data.ljust(AWB_START-UI_START, b'\0') if args.v61 else ui.data
+        blob += ui_slot
         hooks = hooks | UI_HOOKS
         image = 'M1-TNCS-32f3.V59-UI.OFFLINE.bin'
         print('UI sync bytes:', len(ui.data))
     if args.awb_spec:
-        require(sha(ui.data) == V59_UI and AREA+len(blob) == AWB_START, 'V59 display code changed')
-        wb = cc.build([str(ROOT/'src/firmware/tncs_awb_sync.S')], AWB_START,
-                      dict(state=state, stock_s2=0x355610, stock_stats=SYMS['stock_stats'],
-                           quotient=symbols['quotient'], locus=symbols['locus']),
-                      defines={'TNCS_F3': '1', 'TNCS_AWB59': '1'}, keep=[v[3] for v in AWB_HOOKS.values()])
+        require(sha(ui_slot) == (V61_UI if args.v61 else V59_UI) and AREA+len(blob) == AWB_START,
+                'Unexpected DMA initialization code or AWB placement')
+        wb_symbols = dict(state=state, stock_s2=0x355610, stock_stats=SYMS['stock_stats'],
+                          quotient=symbols['quotient'], locus=symbols['locus'])
+        wb_defines = {'TNCS_F3': '1', 'TNCS_AWB59': '1'}
+        if args.burst_awb:
+            wb_symbols['still_setup'] = 0x355c88
+            wb_defines['TNCS_BURST_OFFSET'] = BURST_START-AWB_START
+        wb = cc.build([str(ROOT/'src/firmware/tncs_awb_sync.S')], AWB_START, wb_symbols,
+                      defines=wb_defines, keep=[v[3] for v in AWB_HOOKS.values()])
         require(not wb.bss[1] and 0 < len(wb.data) <= 0x1000 and AWB_START+len(wb.data) <= END,
                 'AWB code overflow')
         listing = cc.listing(wb)
         require(not re.search(r'\b(?:push|pop|sp|r13)\b', listing), 'Unexpected AWB stack use')
         (out/'build/awb_sync.lst').write_text(listing, encoding='ascii')
         symbols.update({k: v for k, v in wb.sym.items() if k.startswith('wb_')})
-        blob += wb.data
+        wb_slot = wb.data
+        if args.burst_awb:
+            wb_slot = wb.data[:MOVIE_START-AWB_START]
+            gap = wb.data[len(wb_slot):BURST_START-AWB_START]
+            require(gap == bytes(BURST_START-MOVIE_START), 'AWB overlaps the movie/FHD slots')
+            burst = wb.data[BURST_START-AWB_START:]
+            require(sha(burst) == BURST_SHA, 'Unexpected burst helpers')
+        blob += wb_slot
         hooks = hooks | AWB_HOOKS
         image = 'M1-TNCS-32f3.V59.OFFLINE.bin'
-        print('AWB sync bytes:', len(wb.data))
+        print('AWB sync bytes:', len(wb_slot))
     if args.movie:
-        require(sha(wb.data) == V59_AWB and AREA+len(blob) == MOVIE_START, 'V59 AWB changed')
+        require(sha(wb_slot) == (BURST_AWB if args.burst_awb else V59_AWB) and AREA+len(blob) == MOVIE_START,
+                'Unexpected AWB producer')
         movie = cc.build([str(ROOT/'src/firmware/tncs_movie.S')], MOVIE_START,
                          dict(native_args=0x3dd1e0, nr_done=AF_SYMS['nr_done']),
+                         defines={'TNCS_V61': '1'} if args.v61 else {},
                          keep=[v[3] for v in MOVIE_HOOKS.values()])
-        require(not movie.bss[1] and len(movie.data) == 12 and MOVIE_START+len(movie.data) <= END,
+        require(not movie.bss[1] and len(movie.data) == (28 if args.v61 else 12) and MOVIE_START+len(movie.data) <= END,
                 'Unexpected movie NR code size')
+        require(not args.v61 or sha(movie.data) == V61_NR, 'Unexpected V61 monitor/movie dispatch')
         (out/'build/movie_nr.lst').write_text(cc.listing(movie), encoding='ascii')
         symbols['movie_nr'] = movie.sym['movie_nr']
         blob += movie.data
         hooks = hooks | MOVIE_HOOKS
-        image = 'M1-TNCS-32f3.V60.OFFLINE.bin'
-        print('Movie NR bytes:', len(movie.data))
+        image = 'M1-TNCS-32f3.V61.OFFLINE.bin' if args.v61 else 'M1-TNCS-32f3.V60.OFFLINE.bin'
+        print('NR dispatch bytes:', len(movie.data))
+    if args.fhd:
+        require(AREA+len(blob) == FHD_START, 'Unexpected V61 FHD placement')
+        fhd = cc.build([str(ROOT/'src/firmware/tncs_fhd.S')], FHD_START, FHD_SYMS,
+                       defines={'TNCS_UHD_OFFSET': UHD_START-FHD_START} if args.uhd100 else {},
+                       keep=sorted({v[3] for v in FHD_HOOKS.values()}))
+        fhd_slot = fhd.data
+        if args.uhd100:
+            fhd_slot = fhd.data[:BURST_START-FHD_START]
+            gap = fhd.data[len(fhd_slot):UHD_START-FHD_START]
+            require(gap == bytes(UHD_START-BURST_START), 'Video code overlaps burst, meter or C templates')
+            uhd = fhd.data[UHD_START-FHD_START:]
+            require(fhd.sym['uhd_profile'] == UHD_START and len(uhd) == 28 and sha(uhd) == UHD_SHA
+                    and sha(fhd_slot) == UHD_VIDEO_SHA, 'Unexpected 4K profile or dispatch')
+            symbols['uhd_profile'] = UHD_START
+        require(not fhd.bss[1] and FHD_START+len(fhd_slot) == BURST_START and FHD_START+len(fhd.data) <= END,
+                'Unexpected video code placement')
+        (out/'build/fhd.lst').write_text(cc.listing(fhd), encoding='ascii')
+        symbols.update({k: v for k, v in fhd.sym.items() if k.startswith('fhd_')})
+        blob += fhd_slot
+        hooks = hooks | FHD_HOOKS
+        image = 'M1-TNCS-32f3.V61-FHD60.OFFLINE.bin'
+        print('Video bitrate and capacity bytes:', len(fhd_slot))
+    if args.burst_awb:
+        require(AREA+len(blob) == BURST_START and BURST_START+len(burst) <= END, 'Burst slot overflow')
+        blob += burst
+        hooks = hooks | BURST_HOOKS
+        image = 'M1-TNCS-32f3.V61-BurstAWB.OFFLINE.bin'
+        print('Burst AWB bytes:', len(burst))
+    if args.fast_meter:
+        require(AREA+len(blob) == METER_START, 'Unexpected meter placement')
+        meter = cc.build([str(ROOT/'src/firmware/tncs_meter.S')], METER_START,
+                         dict(meter_bit=0x374a5c, meter_hit=0x374a80), keep=['meter_sparse'])
+        require(not meter.bss[1] and sha(meter.data) == METER_SHA and METER_START+len(meter.data) <= END,
+                'Unexpected sparse meter code')
+        (out/'build/meter.lst').write_text(cc.listing(meter), encoding='ascii')
+        symbols['meter_sparse'] = meter.sym['meter_sparse']
+        blob += meter.data
+        hooks = hooks | METER_HOOKS
+        image = 'M1-TNCS-32f3.V61-BurstFast.OFFLINE.bin'
+        print('Sparse meter bytes:', len(meter.data))
+    if args.c_any_lens:
+        require(AREA+len(blob) == C_LENS_START, 'Unexpected C template placement')
+        names = sorted({v[3] for v in C_LENS_HOOKS.values()})
+        lens = cc.build([str(ROOT/'src/firmware/tncs_c_lens.S')], C_LENS_START, C_LENS_SYMS, keep=names)
+        require(not lens.bss[1] and sha(lens.data) == C_LENS_SHA and C_LENS_START+len(lens.data) == UHD_START <= END,
+                'Unexpected C template code')
+        (out/'build/c_lens.lst').write_text(cc.listing(lens), encoding='ascii')
+        symbols.update({k: lens.sym[k] for k in names})
+        blob += lens.data
+        hooks = hooks | C_LENS_HOOKS
+        image = 'M1-TNCS-32f3.V61-CAnyLens.OFFLINE.bin'
+        print('C template bytes:', len(lens.data))
+    if args.uhd100:
+        require(AREA+len(blob) == UHD_START, 'Unexpected 4K profile placement')
+        blob += uhd
+        image = 'M1-TNCS-32f3.V61-CAnyLens-4K100.OFFLINE.bin'
+        print('4K30 profile bytes:', len(uhd))
+    if args.video_rc:
+        require(AREA+len(blob) == RC_START and RC_START+RC_SIZE <= END, 'Unexpected encoder slot')
+        rc = cc.build([str(ROOT/'src/firmware/tncs_video_rc.S')], RC_START,
+                      dict(rc_resume=0x410f38), keep=['video_rc'])
+        require(not rc.bss[1] and rc.sym['video_rc'] == RC_START and len(rc.data) == RC_SIZE
+                and sha(rc.data) == RC_SHA, 'Unexpected encoder tuning code')
+        (out/'build/video_rc.lst').write_text(cc.listing(rc), encoding='ascii')
+        symbols['video_rc'] = RC_START
+        blob += rc.data
+        hooks = hooks | RC_HOOKS
+        image = 'M1-TNCS-32f3.V61-VideoRC.OFFLINE.bin'
+        print('Encoder tuning bytes:', len(rc.data))
+    if args.panorama:
+        require(AREA+len(blob) == PANO_START and PANO_START+PANO_SIZE <= END, 'Unexpected panorama slot')
+        names = [v[3] for v in PANO_HOOKS.values()]
+        pano = cc.build([str(ROOT/'src/firmware/tncs_panorama.S')], PANO_START,
+                        dict(pack_native=0x320a5c, scan_native=0x2832e8), keep=names)
+        require(not pano.bss[1] and len(pano.data) == PANO_SIZE and sha(pano.data) == PANO_SHA,
+                'Unexpected panorama code')
+        (out/'build/panorama.lst').write_text(cc.listing(pano), encoding='ascii')
+        symbols.update({name: pano.sym[name] for name in names})
+        blob += pano.data
+        hooks = hooks | PANO_HOOKS
+        image = 'M1-TNCS-32f3.V61-Panorama.OFFLINE.bin'
+        print('Panorama bytes:', len(pano.data))
     print('ARM bytes including constants:', len(obj.data), 'Gamma:', sha(table))
     ranges = [(a, 4) for a in hooks] + [(AREA, END-AREA), (state, STATE_SIZE)]
     require(all(level == 'free' for _, _, level, _ in rescue_check.check(ranges)), 'Recovery path overlap')
     st = mp.Stream('text', fw.stream('text'))
     compare = compare31(mc, args.refs, st.raw, hooks)
+    if args.panorama:
+        # Saved return PCs and frame sizes used by pano_pack, innermost first.
+        for entry, prologue, call in (
+                (0xf9ec0, (0xe92d4ffa, 0xe24dd0dc), 0xfa50c),
+                (0xfa3cc, (0xe92d4cf2, 0xe59fa110, 0xe24dd00c), 0xa092c),
+                (0xa0854, (0xe1a0c00d, 0xe92d000e, 0xe92d5070, 0xe24ddf8d), 0xa1c3c)):
+            require(all(word(st.raw, entry+4*i) == w for i, w in enumerate(prologue)) and
+                    word(st.raw, call) == 0xeb000000 | (((entry-call-8) >> 2) & 0xffffff),
+                    f'Unexpected panorama caller or stack frame at {entry:#x}')
+    if args.video_rc:
+        # Includes the parameter pointer in r4, its save on entry and the continuation.
+        require(sha(st.raw[0x410038-st.va:0x410f78-st.va]) ==
+                '5a20ad27626cb745275d88fee35c23030ebd83a98eba833593ef37b30150ecb2',
+                'Unexpected encoder setup ABI')
+    if args.c_any_lens:
+        # c_aperture's lensless continuation must equal each native no-change branch.
+        for va in (0x1619ac, 0x161a40, 0x161ad4):
+            require(word(st.raw, va) == 0xeb000000 | ((0x162378-va-8) >> 2) and
+                    word(st.raw, va+12) == 0x0a000003, 'Unexpected aperture call or continuation')
     if args.f3:
         require(word(st.raw, 0x262d4) == 0xeb23d561, 'Missing f3 loader branch')
     edits = []
@@ -460,11 +670,28 @@ def build(args):
     if args.af:
         manifest.update(af_bytes=len(af.data), af_sha256=sha(af.data))
     if args.ui_sync:
-        manifest.update(ui_bytes=len(ui.data), ui_sha256=sha(ui.data))
+        manifest.update(ui_bytes=len(ui_slot), ui_sha256=sha(ui_slot))
+    if args.v61:
+        manifest.update(ui_code_bytes=len(ui.data), monitor_nr=True)
     if args.awb_spec:
-        manifest.update(awb_bytes=len(wb.data), awb_sha256=sha(wb.data), awb_spec=AWB_SPEC)
+        manifest.update(awb_bytes=len(wb_slot), awb_sha256=sha(wb_slot), awb_spec=AWB_SPEC)
+    if args.burst_awb:
+        manifest.update(burst_bytes=len(burst), burst_sha256=sha(burst))
+    if args.fast_meter:
+        manifest.update(meter_bytes=len(meter.data), meter_sha256=sha(meter.data))
+    if args.c_any_lens:
+        manifest.update(c_lens_bytes=len(lens.data), c_lens_sha256=sha(lens.data))
     if args.movie:
         manifest.update(movie_bytes=len(movie.data), movie_sha256=sha(movie.data))
+    if args.fhd:
+        manifest.update(fhd_bytes=len(fhd_slot), fhd_sha256=sha(fhd_slot),
+                        fhd_kbps={'60': 60000, '30': 30000, '24': 30000})
+    if args.uhd100:
+        manifest.update(uhd_bytes=len(uhd), uhd_sha256=sha(uhd), uhd_kbps={'30': 100000})
+    if args.video_rc:
+        manifest.update(video_rc_bytes=len(rc.data), video_rc_sha256=sha(rc.data))
+    if args.panorama:
+        manifest.update(panorama_bytes=len(pano.data), panorama_sha256=sha(pano.data))
     (out/'build/manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     with (out/image).open('xb') as f:
         f.write(raw)
@@ -478,6 +705,14 @@ if __name__ == '__main__':
     parser.add_argument('--ui-sync', action='store_true', help='V59 MAIN only: serialize photo screen DMA first use')
     parser.add_argument('--awb-spec', type=Path, help='Combined V59: final 3-layer AWB PDF, requires --ui-sync')
     parser.add_argument('--movie', action='store_true', help='V60 MAIN: keep native video NR, requires --awb-spec')
+    parser.add_argument('--v61', action='store_true', help='V61 MAIN: native monitor bank 0 NR and all-page screen DMA first use, requires --movie')
+    parser.add_argument('--fhd', action='store_true', help='V61 MAIN: 1080p60/30/24 at 60/30/30 Mbps, requires --v61')
+    parser.add_argument('--burst-awb', action='store_true', help='V61: continuous WB and queued still matrix, requires --fhd')
+    parser.add_argument('--fast-meter', action='store_true', help='V61: skip zero bits in 81x81 stats, requires --burst-awb')
+    parser.add_argument('--c-any-lens', action='store_true', help='V61: lens-independent C templates, requires --fast-meter')
+    parser.add_argument('--uhd100', action='store_true', help='V61: ordinary 4K30 at 100 Mbps, requires --c-any-lens')
+    parser.add_argument('--video-rc', action='store_true', help='V61: experimental high-rate encoder tuning, requires --uhd100')
+    parser.add_argument('--panorama', action='store_true', help='V61: panorama main JPEG and compatible playback, requires --video-rc')
     for opt in ('upstream', 'spec', 'refs', 'out'):
         parser.add_argument('--'+opt, type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)
