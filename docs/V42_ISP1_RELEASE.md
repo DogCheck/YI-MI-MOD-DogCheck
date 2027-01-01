@@ -1,6 +1,6 @@
 # 小蚁 M1 | V42 拍摄页、ISP v1 主固件与 LUT 转换工具
 
-**[下载 V42 完整包（ZIP，8,788,874 字节）](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases/download/v42-isp1/YI-M1-DogCheck-V42-ISP1-Full-2026-12-29.zip)** · 2026-12-29 · 社区实验版，非官方固件
+**[下载 V42 完整包（ZIP，8,788,874 字节）](https://github.com/XiaoyiM1-reverse/YI-MI-MOD-DogCheck/releases/download/v42-isp1/YI-M1-DogCheck-V42-ISP1-Full-2026-12-29.zip)** · 2026-12-29 · 社区实验版，非官方固件
 
 下载发布附件中的完整 ZIP，不要选 GitHub 自动生成的 `Source code`。本次发布的是成品包和说明，标签下的源码快照不包含 V42 的全部源码改动。
 
@@ -41,4 +41,4 @@
 
 感谢李叶（@奶狗酸奶）和 [XiaoyiM1-reverse/yim1-m1-repro](https://github.com/XiaoyiM1-reverse/yim1-m1-repro) 提供增强模块、工具链和复现资料。参见 [ISP v1 移植与验证](ISP_V1.md)及[上游与第三方声明](../LICENSES.md)。仓库的 MIT 许可不涵盖完整固件和模块中的所有第三方内容。
 
-Portra 400、UltraMax 400 和 Gold 200 相关数据从 Andrea Volpato 的 [spektrafilm](https://github.com/andreavolpato/spektrafilm) 衍生并修改，这部分数据沿用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。[发布页](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases/tag/v42-isp1)随附 `CREDITS.txt`、`CHANGELOG.txt` 和 `SPEKTRAFILM_LICENSE.txt`，请与完整包一同保留，不用放入相机。
+Portra 400、UltraMax 400 和 Gold 200 相关数据从 Andrea Volpato 的 [spektrafilm](https://github.com/andreavolpato/spektrafilm) 衍生并修改，这部分数据沿用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。[发布页](https://github.com/XiaoyiM1-reverse/YI-MI-MOD-DogCheck/releases/tag/v42-isp1)随附 `CREDITS.txt`、`CHANGELOG.txt` 和 `SPEKTRAFILM_LICENSE.txt`，请与完整包一同保留，不用放入相机。

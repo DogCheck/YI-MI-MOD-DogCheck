@@ -2,7 +2,7 @@
 
 小蚁 M1 的社区修改项目，基于 3.2-f3 和 3.2+ v149。我们改了拍摄界面、曝光预览、快门和峰值对焦，做了 Windows LUT 转换工具，并把 **@番茄君** 的色彩、降噪和自动白平衡方案从 3.1-cn 移植到了 3.2-f3。
 
-**[我们做了什么](docs/PROJECT_HISTORY.md) · [拍摄与调色操作](docs/FEATURES.md) · [外置 LUT 格式](docs/LUT_FORMAT.md) · [历次成品发布](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases)**
+**[我们做了什么](docs/PROJECT_HISTORY.md) · [拍摄与调色操作](docs/FEATURES.md) · [外置 LUT 格式](docs/LUT_FORMAT.md) · [历次成品发布](https://github.com/XiaoyiM1-reverse/YI-MI-MOD-DogCheck/releases)**
 
 ## V61 Panorama · 全景回放主固件（离线测试版）
 
@@ -51,7 +51,7 @@
 
 ## V42 历史完整包（ISP v1 实验版）
 
-**[下载完整 ZIP](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases/download/v42-isp1/YI-M1-DogCheck-V42-ISP1-Full-2026-12-29.zip)** · [文件用途、安装前检查与校验值](docs/V42_ISP1_RELEASE.md) · [发布页](https://github.com/DogCheck/YI-MI-MOD-DogCheck/releases/tag/v42-isp1)
+**[下载完整 ZIP](https://github.com/XiaoyiM1-reverse/YI-MI-MOD-DogCheck/releases/download/v42-isp1/YI-M1-DogCheck-V42-ISP1-Full-2026-12-29.zip)** · [文件用途、安装前检查与校验值](docs/V42_ISP1_RELEASE.md) · [发布页](https://github.com/XiaoyiM1-reverse/YI-MI-MOD-DogCheck/releases/tag/v42-isp1)
 
 包含 V42 拍摄页模块、基于 **@番茄君** 方案移植的 ISP v1 完整主固件、Windows LUT 转换工具，以及中文安装和 LUT 导入教程。V42 改善顶栏触控和对齐，支持回放查看自定义 LUT 名称、多页 LUT、七色 HSL 和峰值对焦。
 
