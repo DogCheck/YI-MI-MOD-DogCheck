@@ -86,12 +86,6 @@ static volatile uint8_t  g_att_err;
 static volatile uint16_t g_att_rx_len;
 
 /* Small formatting helpers for logging */
-static void fmt_u32(char **p, char *end, uint32_t v) {
-    char tmp[12]; int n = 0;
-    if (!v) { if (*p < end) *(*p)++ = '0'; return; }
-    while (v) { tmp[n++] = (char)('0' + (v % 10u)); v /= 10u; }
-    while (n > 0 && *p < end) *(*p)++ = tmp[--n];
-}
 static void fmt_hex(char **p, char *end, uint32_t v, int digits) {
     static const char HX[] = "0123456789ABCDEF";
     for (int i = digits - 1; i >= 0 && *p < end; i--)
@@ -236,7 +230,9 @@ static void on_le_event(void *ctx, const void *ev) {
         mta_raw_ev *s = &g_raw_out[g_raw_cnt++];
         s->seq = seq;
         s->etype = etype;
-        mta_memcpy(s->bytes, e, 76);
+        /* Only advertising reports have the fixed 0x4c-byte layout. */
+        if (etype != 0x00000E07u) mta_memset(s->bytes, 0, sizeof(s->bytes));
+        mta_memcpy(s->bytes, e, etype == 0x00000E07u ? sizeof(s->bytes) : sizeof(etype));
     }
 
     if (!g_scan_out) return;
@@ -655,7 +651,6 @@ int m1_ble_handshake(const mta_ble_dev *target,
     mta_memcpy(dev_addr, target->addr, 6);
     dev_addr[8] = (target->addr_type == 1) ? 1u : 0u;
 
-    if (log_fn) log_fn("GATT: CMGR_RegisterHandler + CreateDataLink");
     int rc = CMGR_RegisterHandler(g_cmgr_h, on_cmgr_ev);
     if (rc != 0) {
         log_kv_hex(log_fn, "GATT: CMGR_Reg fail rc=0x", (uint32_t)rc, 2, NULL, 0, 0);
@@ -664,7 +659,6 @@ int m1_ble_handshake(const mta_ble_dev *target,
     cmgr_reg = 1;
 
     rc = CMGR_CreateDataLink(g_cmgr_h, dev_addr);
-    log_kv_hex(log_fn, "GATT: CreateDataLink rc=0x", (uint32_t)rc, 2, " addr_t=", dev_addr[8], 1);
     if (rc != 0 && rc != 2) { ret = -11; goto cleanup; }
     cmgr_link = 1;
 
@@ -679,7 +673,6 @@ int m1_ble_handshake(const mta_ble_dev *target,
         ret = -12;
         goto cleanup;
     }
-    if (log_fn) log_fn("GATT: CMGR LE link UP!");
     OS_Sleep(100); /* allow shared 2.4 GHz radio to settle before GATT connect */
 
     /* 2. Init & Connect GATT Client */
@@ -698,7 +691,6 @@ int m1_ble_handshake(const mta_ble_dev *target,
         goto cleanup;
     }
     rc = GATT_CLIENT_Connect(g_gatt_tok);
-    log_kv_hex(log_fn, "GATT: Connect rc=0x", (uint32_t)rc, 2, NULL, 0, 0);
     if (rc == 0) g_gatt_conn = 1;
     else if (rc != 2) { ret = -15; goto cleanup; }
     gatt_up = 1;
@@ -724,13 +716,7 @@ int m1_ble_handshake(const mta_ble_dev *target,
             uint16_t nm = rd_u16(att_ctx, 0x1Cu);
             if (nm >= 23u) mtu = nm;
         }
-        char mbuf[48], *mp = mbuf, *mend = mbuf + sizeof(mbuf) - 1;
-        fmt_str(&mp, mend, "GATT: negotiated MTU=");
-        fmt_u32(&mp, mend, mtu);
-        *mp = 0;
-        if (log_fn) log_fn(mbuf);
     }
-    if (log_fn) log_fn("GATT: connected, discovering service 0x9955...");
 
     /* 3. Discover Primary Service 0x9955 */
     uint16_t svc_start = 0, svc_end = 0;
@@ -753,7 +739,7 @@ int m1_ble_handshake(const mta_ble_dev *target,
                 break;
             }
         }
-        if (last_eh == 0 || last_eh == 0xFFFFu) break;
+        if (last_eh < cur || last_eh == 0xFFFFu) break;
         cur = (uint32_t)last_eh + 1u;
     }
     if (!svc_start) {
@@ -761,7 +747,6 @@ int m1_ble_handshake(const mta_ble_dev *target,
         ret = -17;
         goto cleanup;
     }
-    log_kv_hex(log_fn, "GATT: found 0x9955 start=0x", svc_start, 4, " end=0x", svc_end, 4);
 
     /* 4. Discover Characteristics 0x9954 (STATUS) & 0x9953 (P2P) */
     uint16_t hdl_status = 0, hdl_p2p = 0;
@@ -785,14 +770,19 @@ int m1_ble_handshake(const mta_ble_dev *target,
             if (u16 == MTA_GATT_CHAR_STATUS) hdl_status = val_h;
             else if (u16 == MTA_GATT_CHAR_P2P) hdl_p2p = val_h;
         }
-        if (last_dh == 0 || last_dh >= svc_end) break;
+        if (last_dh < cur || last_dh >= svc_end) break;
         cur = (uint32_t)last_dh + 1u;
     }
-    log_kv_hex(log_fn, "GATT: h9954=0x", hdl_status, 4, " h9953=0x", hdl_p2p, 4);
     if (!hdl_status || !hdl_p2p) { ret = -18; goto cleanup; }
 
     /* 5. Read CHAR_STATUS (0x9954) with Read + Read Blob loop */
+#ifdef SHARE_END
+    /* The GATT token retains the write pointer, including during cancellation.
+     * Only the single file worker can start another handshake. */
+    static char status_json[512];
+#else
     char status_json[512];
+#endif
     mta_memset(status_json, 0, sizeof(status_json));
     uint16_t off = 0;
     while (off + 1 < sizeof(status_json)) {
@@ -815,23 +805,14 @@ int m1_ble_handshake(const mta_ble_dev *target,
     }
 
     /* 6. Build encrypted P2pInfo & Write CHAR_P2P (0x9953) */
-    char p2p_json[512];
+    /* The peer info is decoded by value before we build the reply. */
     int pn = mta_build_p2p_info(rng, peer_info, id_hex, ssid, psk, mac, port,
                                 freq_mhz, dev_name, file_count,
-                                p2p_json, sizeof(p2p_json));
+                                status_json, sizeof(status_json));
     if (pn <= 0) {
         if (log_fn) log_fn("GATT: mta_build_p2p_info failed");
         ret = -20;
         goto cleanup;
-    }
-    {
-        char msg[64], *p = msg, *end = msg + sizeof(msg) - 1;
-        fmt_str(&p, end, "GATT: writing P2pInfo len=");
-        fmt_u32(&p, end, (uint32_t)pn);
-        fmt_str(&p, end, " freq=");
-        fmt_u32(&p, end, freq_mhz);
-        *p = 0;
-        if (log_fn) log_fn(msg);
     }
 
     g_gatt_wr_done = 0;
@@ -840,7 +821,7 @@ int m1_ble_handshake(const mta_ble_dev *target,
     wr_u16(g_gatt_tok, 0x10u, hdl_p2p);
     wr_u16(g_gatt_tok, 0x12u, (uint16_t)pn);
     wr_u16(g_gatt_tok, 0x14u, 0);
-    wr_u32(g_gatt_tok, 0x18u, (uint32_t)p2p_json);
+    wr_u32(g_gatt_tok, 0x18u, (uint32_t)status_json);
     rc = GATT_CLIENT_WriteChar(g_gatt_tok);
     OS_UnlockStack();
 

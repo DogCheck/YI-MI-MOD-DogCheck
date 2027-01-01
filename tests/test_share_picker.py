@@ -12,7 +12,7 @@ import test_lut_page as v
 from test_lut_page import FB, MSG, S, T
 from test_mta_proto import ws_recv_text, ws_send_masked
 
-PICK = 0x41624600
+PICK = 0x416cdb00 if 'sound_load' in S else 0x41624600
 CURSOR, LOCAL, TOTAL = 0xc14093c4, 0xc14093e8, 0xc1409408
 FOLDER, CURRENT = 0xc14038d4, 0xc144b938
 STATUS = S['mta_st']
@@ -175,6 +175,10 @@ class Picker(unittest.TestCase):
             return self.ret(len(self.sd[self.handles[r(0)][0]]))
         if pc == S['file_read']:
             path, pos = self.handles[r(0)]
+            if pos and path == getattr(self, 'short_thumb', None):
+                self.assertEqual(self.word(r(0)+12), 0)
+                self.short_seen = True
+                return self.ret(0)
             if not pos:
                 pos = self.word(r(0)+4)
             self.assertEqual(r(1), 0x41622600)
@@ -434,6 +438,18 @@ class Picker(unittest.TestCase):
         self.assertEqual(self.selected(), wanted)
         self.tap(660,30); self.tap(580,430)
         self.assertEqual((self.selected(),self.val('g_pb_mode')), ([],4))
+
+    def test_bad_thumbnails_leave_other_tiles_intact(self):
+        self.enter(count=8, pictures=True)
+        self.short_thumb = self.paths[7]
+        self.short_seen = False
+        self.max_read = 1024
+        for i, data in enumerate((b'\xff\xd8\xff\xc0\x00\x02', b'\xff\xd8\xff\xdd\x00\x02', b'')):
+            self.sd[self.paths[6-i]] = bytes(0x4000) + data
+        self.tap(488,390); self.load()
+        self.assertTrue(self.short_seen)
+        self.assertEqual(self.u.mem_read(PICK+536,8), bytes(4)+b'\1'*4)
+        self.assertFalse(self.handles)
 
     def test_limit_swipes_and_exit(self):
         self.enter(19, 9)

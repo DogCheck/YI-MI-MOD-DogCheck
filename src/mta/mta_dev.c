@@ -71,7 +71,7 @@ static uint32_t ota_rx_sum;
 static uint32_t ota_fail_stg;
 static uint32_t ota_fail_fsz;
 static uint32_t ota_fail_sd;
-static volatile uint32_t ota_io_done;
+static volatile uint32_t ota_io_pending;
 static volatile int32_t  ota_io_rc;
 static volatile uint32_t ota_io_arg;
 #endif
@@ -382,15 +382,9 @@ void dev_diag_tick(void) {
         for (int i = 0; i < 7; i++) st2[i] = 0u;
     }
 
-    int wifi_changed = !g_diag_inited ||
-                       wst != g_prev_wst ||
-                       wmem != g_prev_wmem ||
-                       cpu2 != g_prev_cpu2 ||
-                       st2[0] != g_prev_p2p[0] ||
-                       st2[1] != g_prev_p2p[1] ||
-                       st2[2] != g_prev_p2p[2] ||
-                       st2[3] != g_prev_p2p[3] ||
-                       st2[4] != g_prev_p2p[4];
+    int wifi_changed = !g_diag_inited || wst != g_prev_wst ||
+                       wmem != g_prev_wmem || cpu2 != g_prev_cpu2;
+    for (int i=0; i<5; i++) wifi_changed |= st2[i] != g_prev_p2p[i];
 
     if (wifi_changed) {
         dev_log_begin("WIFI");
@@ -400,9 +394,7 @@ void dev_diag_tick(void) {
         dev_log_str(" cpu2="); dev_log_hex(cpu2);
         dev_log_str(" p2p="); dev_log_hex(st2[0]);
         dev_log_str("/"); dev_log_u32(st2[1]);
-        dev_log_str("/"); dev_log_s32((int32_t)st2[2]);
-        dev_log_str("/"); dev_log_s32((int32_t)st2[3]);
-        dev_log_str("/"); dev_log_s32((int32_t)st2[4]);
+        for (int i=2; i<5; i++) { dev_log_str("/"); dev_log_s32((int32_t)st2[i]); }
         dev_log_end(1);
 
         g_prev_wst = wst;
@@ -451,16 +443,16 @@ void dev_diag_tick(void) {
         }
     }
 
+    u32 stamp=now_ms();
 #ifdef EXT32PLUS
-    if (ota_active || ota_fh_open || ota_st == 1u || g_usb_nb_mode == 4u ||
+    if (ota_active || ota_io_pending || ota_fh_open || ota_st == 1u || g_usb_nb_mode == 4u ||
         MEM8(0xC14C8DCCu) || MOVIE || (PAGE_NOW==PHOTO_PAGE && !MEM8(0xC09B7EE8u)) ||
-        MEM32(0xc15147c8u)-1u<3u || (s32)MEM32(0xC1513908u)>0 || now_ms()-shutter_ms<2000u) return;
+        MEM32(0xc15147c8u)-1u<3u || (s32)MEM32(0xC1513908u)>0 || stamp-shutter_ms<2000u) return;
 #else
     if (ota_st == 1u || g_usb_nb_mode == 4u) return;
 #endif
     int dirty=g_extlog_dirty;
 #ifdef LUT_PAGE
-    u32 stamp=now_ms();
     if(!g_extlog_flushing && stamp-trace_ms>=5000u) {
         trace_ms=stamp;
 #ifdef LUT_TNCS
@@ -493,12 +485,11 @@ void dev_diag_tick(void) {
     dirty |= lut_pending();
 #endif
     if (dirty && !g_extlog_flushing) {
-        uint32_t now = now_ms();
-        uint32_t elapsed = now - g_extlog_last_flush;
+        uint32_t elapsed = stamp - g_extlog_last_flush;
         uint32_t thresh = g_extlog_urgent ? 300u : 1500u;
         if (elapsed >= thresh) {
             g_extlog_flushing = 1u;
-            g_extlog_last_flush = now;
+            g_extlog_last_flush = stamp;
             u32 a = 0u;
             if(file_job(ext_log_flush_worker, &a, 4)) g_extlog_flushing=0u;
         }
@@ -516,10 +507,6 @@ void dev_apply_usb_mode(void) {
     if (*reg != want || *reg2 != want) {
         *reg = want;
         *reg2 = want;
-        dev_log_begin("USB");
-        dev_log_str("reg 0xC1401178/C14C8DF8 -> "); dev_log_u32(want);
-        dev_log_str(" mode="); dev_log_u32(dev_usb_mode);
-        dev_log_end(1);
     }
 }
 
@@ -528,11 +515,6 @@ uint32_t dev_usb_select(uint32_t orig_byte) {
     if (dev_usb_mode == 1u) ret = 3u;       /* Official UVC */
     else if (dev_usb_mode == 2u) ret = 1u;  /* Official PTP */
     else if (dev_usb_mode == 3u) ret = 1u;  /* Vendor Debug fallback byte */
-    dev_log_begin("USB");
-    dev_log_str("sel orig="); dev_log_u32(orig_byte);
-    dev_log_str(" mode="); dev_log_u32(dev_usb_mode);
-    dev_log_str(" -> "); dev_log_u32(ret);
-    dev_log_end(1);
     return ret;
 }
 
@@ -582,9 +564,6 @@ int dev_usb_plug_hook(void) {
         *(volatile uint8_t *)0xC14C76D7u = 1u;
         dev_usb_wd_disarm();
         g_uvc_want = 1u;
-        dev_log_begin("USB_NB");
-        dev_log_str("plug_defer mode="); dev_log_u32(dev_usb_mode);
-        dev_log_end(1);
         return 1;
     }
     return 0;
@@ -592,7 +571,6 @@ int dev_usb_plug_hook(void) {
 
 int dev_usb_unplug_hook(void) {
     g_uvc_want = 2u;
-    dev_log_line("USB_NB", "unplug_defer", 1);
     return 1;
 }
 
@@ -605,9 +583,6 @@ int dev_usb_ui_hook(const uint32_t *ev) {
             g_uvc_want = 1u;
         else if (id == 0x10091u && g_uvc_nonblock)
             g_uvc_want = 2u;
-        dev_log_begin("USB_NB");
-        dev_log_str("skip_usb_ui ev="); dev_log_hex(id);
-        dev_log_end(1);
         return 1;
     }
     return 0;
@@ -686,16 +661,6 @@ int dev_uvc_tx_hook(void *buf, uint32_t len) {
     g_uvc_tx_cnt++;
     g_uvc_tx_len = len;
     MEM32(0xC159C33Cu) = 0u; /* Clear HS CLEAR_FEATURE(ENDPOINT_HALT) -6 flag on EP1 */
-    if (g_uvc_tx_cnt == 1u && len >= 16u) {
-        const uint8_t *b = (const uint8_t *)buf;
-        dev_log_begin("UVC_F1");
-        dev_log_str("len="); dev_log_u32(len);
-        dev_log_str(" h0="); dev_log_hex(rd_le32(b));
-        dev_log_str(" h1="); dev_log_hex(rd_le32(b + 4));
-        dev_log_str(" h2="); dev_log_hex(rd_le32(b + 8));
-        dev_log_str(" h3="); dev_log_hex(rd_le32(b + 12));
-        dev_log_end(1);
-    }
     int rc = ((int (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t))0x0042CA54u)(buf, len, 0u, 0u, 0u);
     g_uvc_tx_rc = rc;
     if (rc == 0) g_uvc_tx_ok++;
@@ -735,13 +700,6 @@ int dev_usb_setup_hook(uint8_t *s) {
             g_uvc_streaming = 0u;
             dev_uvc_wake_bulk_tx();
         }
-        if (!(s[0] == 0x80u && s[1] == 0x06u)) {
-            dev_log_begin("STP");
-            dev_log_hex(rd_le32(s));
-            dev_log_str(" ");
-            dev_log_hex(rd_le32(s + 4));
-            dev_log_end(1);
-        }
     }
     return rc;
 }
@@ -776,14 +734,7 @@ int dev_uvc_ep0_hook(const uint8_t *setup, uint8_t *buf) {
             wr_le32(buf + 22, UVC_MAX_FRAME_SZ);
             if (rc >= 34) buf[30] = 0x03u; /* FID + EOF; preserve bPreferedVersion/Min/Max at [31..33] */
         }
-        dev_log_begin("EP0");
-        dev_log_str("r="); dev_log_hex(req);
-        dev_log_str(" v="); dev_log_hex(wval);
-        dev_log_str(" rc="); dev_log_s32(rc);
-        dev_log_str(" "); dev_log_hex(rd_le32(buf));
-        dev_log_str(" "); dev_log_u32(rd_le32(buf + 4));
-        dev_log_str(" "); dev_log_hex(rd_le32(buf + 22));
-        dev_log_end(1);
+        if(rc<0)dev_log_line("EP0","probe/commit failed",1);
     }
     return rc;
 }
@@ -887,6 +838,8 @@ __attribute__((noinline)) static void rsp_num(size_t *p, const char *label, uint
 /* Keep repeated read-only word fields as data. Byte registers and computed
  * values stay at their original call sites and retain their access width. */
 static void rsp_key(size_t *p, const char *key, uint32_t v) {
+    /* Drop optional counters as whole fields, leaving room for }\n and NUL. */
+    if (*p + 18u + mta_strlen(key) > sizeof(http_resp)) return;
     rsp_str(p,",\"");
     rsp_str(p,key);
     rsp_num(p,"\":",v);
@@ -909,42 +862,56 @@ static const char *query_param(const char *q, const char *key) {
     return NULL;
 }
 
-static uint32_t parse_u32(const char *s) {
+static uint32_t parse_u32(const char *s, uint32_t invalid) {
     uint32_t v = 0;
-    while (*s >= '0' && *s <= '9') { v = v * 10u + (uint32_t)(*s - '0'); s++; }
-    return v;
+    if (*s < '0' || *s > '9') return invalid;
+    do {
+        uint32_t d = *s++ - '0';
+        if (v > 429496729u || (v == 429496729u && d > 5u)) return invalid;
+        v = v * 10u + d;
+    } while (*s >= '0' && *s <= '9');
+    return !*s || *s == '&' ? v : invalid;
 }
 
 #ifdef EXT32PLUS
-static void ota_close_fh_inner(void) {
-    if (ota_fh_open) {
-        file_close(ota_fh);
-        ota_fh_open = 0u;
-    }
+static int ota_close_fh_inner(void) {
+    if (!ota_fh_open) return 0;
+    ota_fh_open = 0u;
+    return file_close(ota_fh);
+}
+
+/* Both passes truncate on the first block and append through a single
+ * file-task handle. Never carry a byte count over from a previous call. */
+static int ota_begin_file(char *path, u32 *fh, u32 n) {
+    u32 res[2];
+    if (whole_file(path, (const void *)OTA_STREAM_BUF, n) != 1) return -1;
+    mta_memset(fh, 0, 4*sizeof(*fh));
+    if (file_open(fh, path, 3u)) return -1;
+    fh[1] = n;
+    fh[2] = 0;
+    if (!file_seek(fh, 0, res)) return 0;
+    file_close(fh);
+    return -1;
+}
+
+static int ota_append(u32 *fh, u32 n) {
+    u32 res[2] = {0, 0};
+    fh[3] = 0;
+    api_write(fh, (const void *)OTA_STREAM_BUF, n, res);
+    return (res[0] & 9u) || fh[3] != n;
+}
+
+static int ota_read(u32 *fh, u32 n) {
+    fh[3] = 0;
+    return file_read(fh, (void *)OTA_STREAM_BUF, n) || fh[3] != n;
 }
 
 static int ota_flush_tmp_inner(void) {
     if (ota_buf_used == 0u) return 0;
     if (ota_file_pos == 0u) {
-        if (whole_file("\\M1PLUS.TMP", (const void *)OTA_STREAM_BUF, ota_buf_used) != 1)
-            return -1;
-        mta_memset(ota_fh, 0, sizeof(ota_fh));
-        if (file_open(ota_fh, "\\M1PLUS.TMP", 3u) != 0)
-            return -1;
+        if (ota_begin_file("\\M1PLUS.TMP", ota_fh, ota_buf_used)) return -1;
         ota_fh_open = 1u;
-        {
-            u32 sres[2];
-            ota_fh[1] = ota_buf_used;
-            ota_fh[2] = 0u;
-            file_seek(ota_fh, 0u, sres);
-        }
-    } else {
-        u32 res[2] = {0u, 0u};
-        if (!ota_fh_open) return -1;
-        api_write(ota_fh, (const void *)OTA_STREAM_BUF, ota_buf_used, res);
-        if ((res[0] & 9u) || ota_fh[3] != ota_buf_used)
-            return -1;
-    }
+    } else if (!ota_fh_open || ota_append(ota_fh, ota_buf_used)) return -1;
     ota_file_pos += ota_buf_used;
     ota_buf_used = 0u;
     return 0;
@@ -954,12 +921,11 @@ static int validate_m1plus_tmp_inner(uint32_t len) {
     ota_fail_stg = 0u;
     ota_fail_fsz = 0u;
     ota_fail_sd = 0u;
-    if (ota_flush_tmp_inner() != 0) {
+    int failed = ota_flush_tmp_inner();
+    if (ota_close_fh_inner() || failed) {
         ota_fail_stg = 1u;
-        ota_close_fh_inner();
         return 0;
     }
-    ota_close_fh_inner();
     if (len < 64u || len > OTA_MAX_F3 || (len & 3u) != 0u) {
         ota_fail_stg = 2u;
         return 0;
@@ -981,13 +947,11 @@ static int validate_m1plus_tmp_inner(uint32_t len) {
     uint32_t sum = 0u;
     uint32_t pre_off = 0u;
     int saw_f3_tag = 0;
-    int hdr_ok = 0;
 
     while (pos < len) {
         uint32_t want = len - pos;
         if (want > OTA_CHUNK_SZ) want = OTA_CHUNK_SZ;
-        file_read(fh, (void *)OTA_STREAM_BUF, want);
-        if (fh[3] != want) {
+        if (ota_read(fh, want)) {
             ota_fail_stg = 5u;
             file_close(fh);
             return 0;
@@ -1004,9 +968,8 @@ static int validate_m1plus_tmp_inner(uint32_t len) {
                 return 0;
             }
             pre_off = (entry - M1PLUS_BASE) - 4u;
-            hdr_ok = 1;
         }
-        if (hdr_ok && pre_off >= pos && pre_off + 4u <= pos + want) {
+        if (pre_off >= pos && pre_off + 4u <= pos + want) {
             uint32_t idx = (pre_off - pos) >> 2;
             if (w[idx] == M1PLUS_F3_TAG) saw_f3_tag = 1;
         }
@@ -1014,9 +977,9 @@ static int validate_m1plus_tmp_inner(uint32_t len) {
         for (uint32_t i = 0u; i < nwords; i++) sum += w[i];
         pos += want;
     }
-    file_close(fh);
+    if (file_close(fh)) { ota_fail_stg = 5u; return 0; }
     ota_fail_sd = sum;
-    if (!hdr_ok || !saw_f3_tag) { ota_fail_stg = 7u; return 0; }
+    if (!saw_f3_tag) { ota_fail_stg = 7u; return 0; }
     if (sum != 0u) { ota_fail_stg = 8u; return 0; }
     return 1;
 }
@@ -1024,43 +987,33 @@ static int validate_m1plus_tmp_inner(uint32_t len) {
 static void ota_io_worker(u32 *arg) {
     u32 op = arg ? *arg : 0u;
     int rc = -1;
-    if (op == 1u) { ota_close_fh_inner(); rc = 0; }
+    if (op == 1u) { rc = ota_close_fh_inner(); }
     else if (op == 2u) { rc = ota_flush_tmp_inner(); }
     else if (op == 3u) { rc = validate_m1plus_tmp_inner(ota_io_arg); }
     ota_io_rc = rc;
-    ota_io_done = 1u;
+    __asm__ volatile("" ::: "memory");
+    ota_io_pending = 0u;
 }
 
 static int ota_io_run(u32 op, uint32_t arg_val) {
+    /* Timing out the HTTP request does not cancel a queued file job. */
+    if (ota_io_pending) return -1;
     ota_io_arg = arg_val;
-    ota_io_done = 0u;
-    ota_io_rc = -1;
-    file_job(ota_io_worker, &op, 4);
-    for (int i = 0; i < 600 && !ota_io_done; i++) dly_tsk(5);
-    return ota_io_done ? (int)ota_io_rc : -1;
-}
-
-static void ota_close_fh(void) {
-    if (ota_fh_open) (void)ota_io_run(1u, 0u);
-}
-
-static int ota_flush_tmp(void) {
-    if (ota_buf_used == 0u) return 0;
-    return ota_io_run(2u, 0u);
-}
-
-static int validate_m1plus_tmp(uint32_t len) {
-    return (ota_io_run(3u, len) == 1) ? 1 : 0;
+    ota_io_pending = 1u;
+    if (file_job(ota_io_worker, &op, 4)) {
+        ota_io_pending = 0u;
+        return -1;
+    }
+    for (int i = 0; i < 600 && ota_io_pending; i++) dly_tsk(5);
+    return ota_io_pending ? -1 : (int)ota_io_rc;
 }
 
 static void ota_commit_tmp_worker(u32 *arg) {
     (void)arg;
     uint32_t len = ota_commit_len;
     u32 src[4] = {0u, 0u, 0u, 0u};
-    u32 dst[4] = {0u, 0u, 0u, 0u};
+    u32 dst[4];
     uint32_t pos = 0u;
-    int dst_open = 0;
-    int ok = 1;
 
     if (file_open(src, "\\M1PLUS.TMP", 0u) != 0) {
         ota_st = 3u;
@@ -1068,35 +1021,18 @@ static void ota_commit_tmp_worker(u32 *arg) {
         dev_log_line("OTA", "save fail open_tmp", 1);
         return;
     }
-    while (pos < len) {
+    u32 size = file_size(src);
+    while (size == len && pos < len) {
         uint32_t want = len - pos;
         if (want > OTA_CHUNK_SZ) want = OTA_CHUNK_SZ;
-        file_read(src, (void *)OTA_STREAM_BUF, want);
-        if (src[3] != want) { ok = 0; break; }
+        if (ota_read(src, want)) break;
         if (pos == 0u) {
-            if (whole_file("\\M1PLUS.BIN", (const void *)OTA_STREAM_BUF, want) != 1) {
-                ok = 0; break;
-            }
-            if (want < len) {
-                mta_memset(dst, 0, sizeof(dst));
-                if (file_open(dst, "\\M1PLUS.BIN", 3u) != 0) { ok = 0; break; }
-                dst_open = 1;
-                {
-                    u32 sres[2];
-                    dst[1] = want;
-                    dst[2] = 0u;
-                    file_seek(dst, 0u, sres);
-                }
-            }
-        } else {
-            u32 res[2] = {0u, 0u};
-            api_write(dst, (const void *)OTA_STREAM_BUF, want, res);
-            if ((res[0] & 9u) || dst[3] != want) { ok = 0; break; }
-        }
+            if (ota_begin_file("\\M1PLUS.BIN", dst, want)) break;
+        } else if (ota_append(dst, want)) break;
         pos += want;
     }
-    if (dst_open) file_close(dst);
-    file_close(src);
+    int ok = pos && !file_close(dst) && pos == len;
+    if (file_close(src)) ok = 0;
     ota_st = ok ? 2u : 3u;
     ota_active = 0u;
     dev_log_begin("OTA");
@@ -1172,7 +1108,7 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
         if (p+80u<sizeof(http_resp)) {
             rsp_key(&p,"aeFrames",preview_frames);
             s32 delta=preview_delta;
-            rsp_num(&p,delta<0?",\"aeQ10\":-":",\"aeQ10\":",delta<0?-delta:delta);
+            rsp_num(&p,delta<0?",\"aeQ10\":-":",\"aeQ10\":",delta<0?0u-(u32)delta:(u32)delta);
         }
 #ifdef STALL_TRIAL
         rsp_str(&p,",\"stall_trial\":1,\"ms\":");
@@ -1217,7 +1153,6 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
     }
 #endif
     if (mta_strcmp(uri, "/log") == 0) {
-        dev_log_line("HTTP", "/log", 0);
         uint32_t sz = mta_log_size();
         if (sz > 0) send_text(handle, mta_log_ptr(), sz, 1);
         else send_text(handle, "EMPTY\n", 6, 1);
@@ -1235,7 +1170,7 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
     if(path) {
 #ifdef EXT32PLUS
         uint8_t *rbuf=(uint8_t *)OTA_STREAM_BUF;
-        if(ota_active || ota_fh_open || g_usb_nb_mode==4u || g_extlog_flushing || ota_st==1u) {
+        if(ota_active || ota_io_pending || ota_fh_open || g_usb_nb_mode==4u || g_extlog_flushing || ota_st==1u) {
 #else
         uint8_t *rbuf=(uint8_t *)OTA_BUF;
         if(ota_st==1u) {
@@ -1257,9 +1192,15 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
         return 1;
     }
     if (mta_strcmp(uri, "/status") == 0) {
-        dev_log_line("HTTP", "/status", 0);
         size_t p = 0; http_resp[0] = 0;
         rsp_num(&p, "{\"usb\":", dev_usb_mode);
+#ifdef EXT32PLUS
+        rsp_str(&p, ",\"ota_chunk\":1024");
+#endif
+        rsp_str(&p, ",\"tx_rc\":");
+        int32_t rc = g_uvc_tx_rc;
+        if (rc < 0) rsp_ch(&p, '-');
+        rsp_u32(&p, rc < 0 ? 0u-(uint32_t)rc : (uint32_t)rc);
         rsp_key(&p,"usb_reg",*(volatile uint8_t *)0xC1401178u);
         static const struct rsp_field device[]={
             FIELD("hdmi",dev_hdmi_live), FIELD("mta",mta_st.state),
@@ -1282,16 +1223,12 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
             FIELD("uvc_mps",MEM32(0xC159C944u)), FIELD("tx_n",g_uvc_tx_cnt), FIELD("tx_ok",g_uvc_tx_ok)
         };
         FIELDS(&p,tx);
-        rsp_str(&p, ",\"tx_rc\":");
-        if (g_uvc_tx_rc < 0) { rsp_ch(&p, '-'); rsp_u32(&p, (uint32_t)(-g_uvc_tx_rc)); }
-        else rsp_u32(&p, (uint32_t)g_uvc_tx_rc);
         rsp_key(&p,"tx_len",g_uvc_tx_len);
         rsp_key(&p,"u148",MEM32(0x21000148u));
         rsp_key(&p,"uspd",*(volatile uint8_t *)0xC14CB186u);
 #ifdef EXT32PLUS
         {
             uint32_t paddr = PAGE_NOW;
-            rsp_str(&p, ",\"ota_chunk\":1024");
             rsp_key(&p,"pid",paddr ? MEM32(paddr) : 0u);
             rsp_key(&p,"tab",MEM32(0x416D6B24u) & 7u);
             rsp_key(&p,"sub",MEM32(0x416D5B40u));
@@ -1343,16 +1280,13 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
     if (mta_strcmp(uri, "/usb") == 0) {
         const char *q = uri + 5;
         const char *v = query_param(q, "mode");
-        if (v) dev_usb_mode = parse_u32(v) % 4u;
+        if (v) dev_usb_mode = parse_u32(v, dev_usb_mode) % 4u;
         else dev_usb_mode = (dev_usb_mode + 1u) % 4u;
         dev_apply_usb_mode();
         const char *vo = query_param(q, "open");
         if (vo && *vo == '1') {
             g_uvc_want = 3u;
         }
-        dev_log_begin("HTTP");
-        dev_log_str("/usb mode="); dev_log_u32(dev_usb_mode);
-        dev_log_end(1);
         size_t p = 0; http_resp[0] = 0;
         rsp_str(&p, "OK USB="); rsp_u32(&p, dev_usb_mode); rsp_str(&p, "\n");
         send_text(handle, http_resp, (uint32_t)p, 1);
@@ -1361,11 +1295,8 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
     if (mta_strcmp(uri, "/hdmi") == 0) {
         const char *q = uri + 6;
         const char *v = query_param(q, "on");
-        if (v) dev_hdmi_live = parse_u32(v) ? 1u : 0u;
+        if (v) dev_hdmi_live = parse_u32(v, dev_hdmi_live) ? 1u : 0u;
         else dev_hdmi_live = dev_hdmi_live ? 0u : 1u;
-        dev_log_begin("HTTP");
-        dev_log_str("/hdmi on="); dev_log_u32(dev_hdmi_live);
-        dev_log_end(1);
         size_t p = 0; http_resp[0] = 0;
         rsp_str(&p, "OK HDMI="); rsp_u32(&p, dev_hdmi_live); rsp_str(&p, "\n");
         send_text(handle, http_resp, (uint32_t)p, 1);
@@ -1376,9 +1307,13 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
         const char *q = uri + 4;
         const char *v;
 #ifdef EXT32PLUS
+        if (ota_st == 1u || ota_io_pending) {
+            send_text(handle, "ERR_BUSY\n", 9, 1);
+            return 1;
+        }
         if ((v = query_param(q, "reset")) != NULL && *v == '1') {
+            if (ota_fh_open && ota_io_run(1u, 0u)) goto write_error;
             ota_active = 1u;
-            ota_close_fh();
             ota_len = 0u;
             ota_file_pos = 0u;
             ota_buf_used = 0u;
@@ -1389,9 +1324,15 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
             send_text(handle, "OK RESET\n", 9, 1);
             return 1;
         }
+        if (!ota_active) {
+            send_text(handle, "ERR_RESET\n", 10, 1);
+            return 1;
+        }
         if ((v = query_param(q, "commit")) != NULL) {
-            uint32_t len = parse_u32(v);
-            if (len != ota_len || !validate_m1plus_tmp(len)) {
+            uint32_t len = parse_u32(v, ~0u);
+            int checked = len == ota_len ? ota_io_run(3u, len) : 0;
+            if (checked < 0) goto write_error;
+            if (!checked) {
                 ota_st = 3u;
                 ota_active = 0u;
                 size_t p = 0; http_resp[0] = 0;
@@ -1417,29 +1358,23 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
             ota_commit_len = len;
             ota_st = 1u;
             u32 a = 0u;
-            file_job(ota_commit_tmp_worker, &a, 4);
+            if (file_job(ota_commit_tmp_worker, &a, 4)) goto write_error;
             send_text(handle, "OK COMMIT\n", 10, 1);
             return 1;
         }
         const char *vo = query_param(q, "o");
         const char *vd = query_param(q, "d");
         if (vo && vd) {
-            uint32_t off = parse_u32(vo);
+            uint32_t off = parse_u32(vo, ~0u);
             size_t bl = 0;
-            while (vd[bl] && vd[bl] != '&' && bl < 1408u) bl++;
-            if (off == ota_len && off < OTA_MAX_F3) {
+            while (bl < 1408u && vd[bl] && vd[bl] != '&') bl++;
+            if (off == ota_len && off < OTA_MAX_F3 && bl <= 1368u) {
                 if (ota_buf_used + 1024u > OTA_CHUNK_SZ) {
-                    if (ota_flush_tmp() != 0) {
-                        ota_st = 3u;
-                        ota_active = 0u;
-                        dev_log_line("OTA", "err_wr", 1);
-                        send_text(handle, "ERR_WR\n", 7, 1);
-                        return 1;
-                    }
+                    if (ota_io_run(2u, 0u)) goto write_error;
                 }
                 uint8_t *dst = (uint8_t *)(OTA_STREAM_BUF + ota_buf_used);
-                int dec = mta_b64_decode(vd, bl, dst, OTA_CHUNK_SZ - ota_buf_used);
-                if (dec >= 0) {
+                int dec = mta_b64_decode(vd, bl, dst, 1024u);
+                if (dec > 0 && (u32)dec <= OTA_MAX_F3 - off) {
                     uint32_t dlen = (uint32_t)dec;
                     if ((dlen & 3u) == 0u && (ota_len & 3u) == 0u) {
                         for (uint32_t i = 0u; i < dlen; i += 4u) {
@@ -1470,6 +1405,12 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
         }
         send_text(handle, "ERR_ARG\n", 8, 1);
         return 1;
+write_error:
+        ota_st = 3u;
+        ota_active = 0u;
+        dev_log_line("OTA", "err_wr", 1);
+        send_text(handle, "ERR_WR\n", 7, 1);
+        return 1;
 #else
         if ((v = query_param(q, "reset")) != NULL && *v == '1') {
             ota_len = 0;
@@ -1480,7 +1421,7 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
             return 1;
         }
         if ((v = query_param(q, "commit")) != NULL) {
-            uint32_t len = parse_u32(v);
+            uint32_t len = parse_u32(v, ~0u);
             if (!validate_m1plus(len)) {
                 ota_st = 3;
                 dev_log_begin("OTA");
@@ -1502,7 +1443,7 @@ int32_t dev_http_request(uint32_t handle, const char *uri) {
         const char *vo = query_param(q, "o");
         const char *vd = query_param(q, "d");
         if (vo && vd) {
-            uint32_t off = parse_u32(vo);
+            uint32_t off = parse_u32(vo, ~0u);
             char b64[1024];
             size_t bl = 0;
             while (vd[bl] && vd[bl] != '&' && bl + 1 < sizeof(b64)) {

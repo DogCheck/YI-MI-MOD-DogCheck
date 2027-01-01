@@ -17,9 +17,17 @@
 
 /* File entry to send */
 typedef struct {
+#ifdef SHARE_END
+    /* Camera DCF: 6-byte prefix, 8-byte folder, separator, 8.3 and NUL.
+     * ZIP names have a single-digit folder. MIME points to a literal. */
+    char     path[28];
+    char     name[16];
+    const char *mime;
+#else
     char     path[64];      /* SD card path or host path */
     char     name[48];      /* display filename inside ZIP ("0/YI000001.JPG") */
     char     mime[32];      /* e.g. "image/jpeg", "video/mp4" */
+#endif
     uint32_t size;
     uint32_t crc32;         /* filled during streaming */
     uint32_t local_off;     /* offset of local file header in ZIP stream */

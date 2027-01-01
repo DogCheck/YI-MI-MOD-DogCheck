@@ -160,7 +160,10 @@ static u32 merge(volatile u32 *line,u32 index,u32 hits,u32 tag) {
     u32 owned=previous?(index%6==5?0xfffffu:~0u):0;
 #endif
     u32 keep=0,n=0;
-    for(u32 bits=hits|owned;bits;bits&=bits-1) {
+    /* The last word of each 180-cell row has only 20 valid bits. */
+    u32 bits=hits|owned;
+    if(index%6==5) bits&=0xfffffu;
+    for(;bits;bits&=bits-1) {
         u32 bit=bits&-bits,i=31-__builtin_clz(bit);
         u32 v=line[i],bg=v>>24,blank=bg*0x01010101u;
         if(bg!=20 && bg!=24 && bg!=249) continue;
@@ -252,6 +255,10 @@ static u32 eligibility(u32 fn,u32 *plane) {
 }
 
 __attribute__((used,noinline)) static void sp_post(u32 fn) {
+#if LUT_TNCS == 59
+    /* The shutdown callback replaces every plane, including any old marks. */
+    if(fn==0x15f869du) {previous=0;sp_wait_ms=0;return;}
+#endif
     u32 plane=4,now=0;
     u32 reason=eligibility(fn,&plane);
     Pixels input=0;

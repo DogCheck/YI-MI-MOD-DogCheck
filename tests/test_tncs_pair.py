@@ -32,9 +32,11 @@ def check_pair(out, segments, module, sym):
            'lut_live', 'stock_isp_match', 'stock_isp_resume', 'lut_aux'}
     assert not old.intersection(sym), old.intersection(sym)
     entry = struct.unpack_from('<I',data,16)[0]
-    assert entry in (0xc162a604,0xc162e604,0xc1632604) and entry == sym['ext_entry'] | 0xc0000000
-    if 'share_tick' in sym:
-        assert entry == 0xc162a604
+    assert entry in (0xc1624604,0xc1628204,0xc162a604,0xc162e604,0xc1632604) and entry == sym['ext_entry'] | 0xc0000000
+    if 'sound_load' in sym:
+        assert entry == 0xc1624604
+    elif 'share_tick' in sym:
+        assert entry == (0xc1628204 if 'settings_backup' in sym else 0xc162a604)
     for lo, hi in [(0x160c294, 0x160c3b4), (0x16225dc, min(sym['ext_entry']-4,0x16325dc))]:
         assert not any(data[lo-hw.BASE:hi-hw.BASE])
     for i in range(8):
@@ -171,13 +173,13 @@ def settings_drill(image, module, sym):
         raise BeforeCommit(m.ms(), m.r32(0x416d6b10))
 
     def unexpected(m):
-        raise AssertionError(f'unexpected storage operation at {m.r[15]:#x}')
+        raise AssertionError(f'unexpected storage or reset operation at {m.r[15]:#x}')
 
     def start():
         c = camera.Camera(file=str(image), card='exfat', verbose=False)
         v.virtual_module(c, module.read_bytes())
         c.code_hooks[0x15ecebc] = stop
-        for pc in (0x15edcd0, 0x15edd0c, 0x14e7d4, 0x15ede8, 0x43a40, 0x7781c, 0x15dd90, 0x15eddac):
+        for pc in (0x15edcd0, 0x15edd0c, 0x14e7d4, 0x15ede8, 0x43a40, 0x7781c, 0x15dd90, 0x15eddac, 0x43710, 0x2f910):
             c.code_hooks[pc] = unexpected
         h.start_monitor(c, 0)
         c.skip(0xf479c, 'settings flash', ret=1)
@@ -223,12 +225,13 @@ def settings_drill(image, module, sym):
     print('[PASS] Auto ISO menu to AE settings:', caps)
 
     holds = {}
-    for name, action, header in (('format', 0x44, 0x31008d), ('delete_all', 0x45, 0x310075)):
+    for name, action, header in (('format', 0x44, 0x31008d), ('delete_all', 0x45, 0x310075),
+                                 ('restore_defaults', 0x46, 0x320073)):
         c = start()
         c.w32(0xc09bc0dc, 0xc09b89b4)
         c.call_gui(0x14b544)
         assert c.r32(c.r32(0x160f088 + (action-0x40)*4)) == header
-        # Enter the selected card dialog via the Thumb settings dispatcher.
+        # Enter the selected dialog via the Thumb settings dispatcher.
         c.call_gui(c.block(0xe51ff004, 0x15edac5), 5, action)
         c.run(500)
         assert c.r32(0x416d6bcc) == c.r32(0x416d6b18) == action
@@ -263,7 +266,7 @@ def settings_drill(image, module, sym):
                                ticks=len(samples)-1, background_polls=len(polls))
         else:
             raise AssertionError(f'{name}: hold never reached confirmation')
-    print('[PASS] Card confirmations stopped before commit:', holds)
+    print('[PASS] Settings confirmations stopped before commit:', holds)
     return dict(auto_iso=caps, scene_bv=[10, -3, -10, 10], stopped_before_commit=holds)
 
 

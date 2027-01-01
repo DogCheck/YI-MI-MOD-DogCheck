@@ -27,18 +27,19 @@ static void share_count(int x,int y) {
 }
 
 static void share_tile(unsigned i,int x,int y) {
-    static const u8 grey[]={0x57,0x26,0x2a,0x35,0x8c,0xa8,0xae,0xbd,
-                            0xc3,0xc9,0xce,0xd0,0xd2,0xd5,0xd7,0xdb};
+    static const u8 grey[]={0x57,0x2a,0x8c,0xae,0xc3,0xce,0xd5,0xdb};
     unsigned mark=share_mark(i);
     if (mark) ext_fill_rect(x-4,y-4,168,128,k_ramp_amber[2]);
     if (PICK->image[i]) {
         const u8 *src=PICK->pixels[i];
         for (int j=0;j<60;j++) {
             volatile u32 *row=(volatile u32 *)(g_draw_fb+(y+2*j)*SCREEN_W+x);
-            for (int k=0;k<40;k++) {
-                u8 p=*src++;
-                u32 word=grey[p>>4]*0x101u | grey[p&15]*0x1010000u;
-                row[k]=row[k+SCREEN_W/4]=word;
+            for (int k=0;k<40;k+=4,src+=3) {
+                u32 group=src[0]|src[1]<<8|src[2]<<16;
+                for(int j=k;j<k+4;j++,group>>=6) {
+                    u32 word=grey[group&7]*0x101u | grey[(group>>3)&7]*0x1010000u;
+                    row[j]=row[j+SCREEN_W/4]=word;
+                }
             }
         }
     } else {

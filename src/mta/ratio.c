@@ -92,6 +92,7 @@ u32 ratio_active(void) {
  * height a multiple of 8; the LCD uses even pixels. */
 static void fit(u32 v,u32 *w,u32 *h,u32 align) {
     u32 a=v>>16,b=v&65535;
+    if(!a || !b)return;
     if(*w*b>*h*a)*w=((*h*a/b+align/2)/align)*align;
     else {if(align==16)align=8;*h=((*w*b/a+align/2)/align)*align;}
 }

@@ -2,6 +2,9 @@
  * with the HUD. The eight-byte on-card records are unchanged. */
 #include "../module/mod.h"
 #include "lut_profile.h"
+#ifdef SHARE_END
+#include "share_picker.h"
+#endif
 
 u32 photo_id(const volatile u8 *dir,const volatile u8 *name) {
     u32 hash=5381;
@@ -17,13 +20,23 @@ extern s32 file_seek(u32 *,u32,u32 *);
 static volatile u32 read_failed;
 #endif
 u32 disk_key(u32 id,const char *index) {
-    u32 key=0,f[4]={0},buf[32],res[2];
+    u32 key=0,f[4]={0},res[2];
+#ifdef SHARE_END
+    /* Playback lookup, thumbnail decode and transfer run serially on
+     * the file task. The separate published selection is never touched. */
+    u32 *buf=(u32 *)SHARE_BLOCK;
+    enum { BLOCK=4096 };
+    _Static_assert(BLOCK<=SHARE_BYTES,"LUT index scratch");
+#else
+    u32 buf[32];
+    enum { BLOCK=sizeof(buf) };
+#endif
     int failed=file_open(f,index,0);
     if(!failed) {
         u32 end=file_size(f)&~7u;
         while(end && end<=131072 && !key) {
-            u32 len=end>sizeof(buf)?sizeof(buf):end;
-            end-=len;f[1]=end;f[2]=0;
+            u32 len=end>BLOCK?BLOCK:end;
+            end-=len;f[1]=end;f[2]=0;f[3]=0;
             failed=file_seek(f,0,res) || file_read(f,buf,len) || f[3]!=len;
             if(failed) break;
             for(int i=len/4-2;i>=0;i-=2) if(buf[i]==id) {key=buf[i+1];break;}

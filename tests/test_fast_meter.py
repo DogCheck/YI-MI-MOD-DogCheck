@@ -50,6 +50,8 @@ class TestFastMeter(unittest.TestCase):
             u.mem_map(a, size)
         if 'isp_sync' in self.sym:
             u.mem_map(0x4164f000,0x1000)
+        if 'sound_load' in self.sym:
+            u.mem_map(0x416cd000,0x5000)  # ext_begin initializes the relocated picker
         u.mem_write(0x2000, self.stock)
         u.mem_write(ALIAS+0x2000, self.stock)
         u.mem_write(0x15DA000, self.img)

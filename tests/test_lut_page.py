@@ -18,6 +18,7 @@ MARK=0xC1411088
 TAP=0x15F74F0
 S=T.SYMS
 LAMP='assist_toggle' in S
+EV_DRAG='ev_sample' in S
 EXTRA=1 if 'builtin' in S else 0
 
 class Page(unittest.TestCase):
@@ -36,7 +37,8 @@ class Page(unittest.TestCase):
             cls.firmware_segments=[(k,addr,parts.get(addr,data)) for k,addr,data in T.FW.segs]
 
     def service(self,u,pc,size,_):
-        if pc==S['file_open'] and bytes(u.mem_read(self.reg(1),13))==b'\\M1RATIO.BIN\0':
+        if pc==S['file_open'] and bytes(u.mem_read(self.reg(1),13)).split(b'\0')[0] in (
+                b'\\M1RATIO.BIN',b'\\M1FX.BIN',b'\\M1USER.BIN',b'\\M1SHOT.BIN',b'\\M1FOCUS.BIN',b'\\M1OFF.BIN'):
             return self.ret(0xffffffff)
         if pc==S['file_close'] and hasattr(self,'append_events'):
             self.append_events.append((pc,self.word(self.reg(0))))
@@ -103,7 +105,7 @@ class Page(unittest.TestCase):
         elif pc==0x15DB34:
             if r(0)==9:self.props[11]=0
             if r(0)==11:self.props[9]=2
-            if r(0) in (2,3,5,8,9,11,13,14,0x66,0x80):
+            if r(0) in (2,3,5,6,7,8,9,11,13,14,24,0x66,0x80):
                 self.props[r(0)]=r(1);self.ret(0);return
             self.sel.append((r(0),r(1),r(2)))
             # Model only the property dispatcher: run the linked setter now,
@@ -647,6 +649,25 @@ class Page(unittest.TestCase):
         self.call(S['lut_set'],15)
         return standard
 
+    @unittest.skipUnless(T.TNCS,'TNCS curve composer')
+    def test_mix_curve_precision(self):
+        self.setup_grade()
+        base=self.word(self.val('isp1_active'))
+        slopes=(159,)+tuple(range(142,112,-2))+(96,)
+        self.u.mem_write(base+72,bytes(slopes))
+        for mix in range(21):
+            self.u.mem_write(S['grades']+22,struct.pack('b',mix-20))
+            self.put(S['grade_rev'],self.val('grade_rev')+1)
+            curve=self.tncs_layer()[-1]
+            std=(128,)*16+(127,)
+            got=curve[17:] if curve[0] else std
+            if mix in (0,20):self.assertEqual(got,slopes if mix else std)
+            error=0
+            for i,(x,y,z) in enumerate(zip(std,slopes,got)):
+                error+=(20*z-(20-mix)*x-mix*y)*(1 if i in (0,16) else 2)
+                self.assertLessEqual(abs(error),20,(mix,i))
+            self.assertEqual(error,0)
+
     def grade_tap(self,x,y):
         for e in (0x400d0,0x400d1):self.hud_msg(e,x,y)
         self.ms+=160
@@ -1117,7 +1138,12 @@ class Page(unittest.TestCase):
         start,read=0x4164d780,S['m1_file_rd']
         if 'share_tick' in S: start,size=0x41622600,8192
         payload=bytes(range(251))*69
-        self.u.mem_write(S['g_files'],struct.pack('<64s48s32sIII',b'',b'0/P0000001.JPG',b'image/jpeg',len(payload),0,0))
+        layout=OUT/'build'/'memory.json'
+        if layout.exists() and json.loads(layout.read_text())['mta_file_item_bytes']==60:
+            entry=struct.pack('<28s16sIIII',b'',b'0/P0000001.JPG',0,len(payload),0,0)
+        else:
+            entry=struct.pack('<64s48s32sIII',b'',b'0/P0000001.JPG',b'image/jpeg',len(payload),0,0)
+        self.u.mem_write(S['g_files'],entry)
         before=self.u.mem_read(start+size,0x4164ff00-(start+size))
         streamed=bytearray()
         chunks=[]
@@ -1367,11 +1393,11 @@ class Page(unittest.TestCase):
         calls=[]
         def record(u,pc,size,_):calls.append((pc,self.reg(0)));self.ret(1)
         for pc in [0x12cc94,0x12fb30,0x1597ec]:self.u.hook_add(UC_HOOK_CODE,record,begin=pc,end=pc)
-        for mode,x,edge,item in [(2,121,60,0xc14249a0),(4,239,190,0xc14248e0),(3,523,460,0)]:
+        for mode,x,edge,item in [(2,121,60,0xc14249a0),(4,239,170,0xc14248e0),(3,523,410,0)]:
             self.put(0xc09c3038,mode);calls.clear();self.props[5]=3
             for e in (0x400d0,0x400d1):self.hud_msg(e,x,475)
             self.call(S['lut_hud'])
-            for y in (438,477):self.assertEqual(self.u.mem_read(FB+y*720+edge,1)[0],0xea)
+            for y in (438 if item else 426,477):self.assertEqual(self.u.mem_read(FB+y*720+edge,1)[0],0xea)
             self.assertEqual(self.u.mem_read(FB+478*720+edge,1)[0],0x18)
             self.hud_msg(0x200c1,delta=1)
             if item:self.assertEqual(calls,[(0x12cc94,item),(0x12fb30,MSG)])
@@ -1380,7 +1406,7 @@ class Page(unittest.TestCase):
         for expected in (2,1,0,0):
             self.hud_msg(0x200c1,delta=1);self.assertEqual(self.props[5],expected)
         self.put(0xc150f9f0,25600);self.paint()
-        def digits():return np.frombuffer(self.u.mem_read(FB+438*720,40*720),np.uint8).reshape(40,720)[:,515:621]
+        def digits():return np.frombuffer(self.u.mem_read(FB+446*720,32*720),np.uint8).reshape(32,720)[:,410:526]
         ink=0xe3 if LAMP else 0xdb
         auto=digits();self.assertTrue((auto[:,:18]==ink).any())
         for expected in (1,2,3,4,5,6,7,8,9,9):
@@ -1391,22 +1417,76 @@ class Page(unittest.TestCase):
         for e in (0x400d0,0x400d1):self.hud_msg(e,100,450)
         self.assertEqual(self.val('dial_selected'),0)
 
-    def test_ev_dial(self):
+    @unittest.skipUnless('wb_step' in S,'V61 WB dial')
+    def test_wb_dial(self):
         self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
+        self.u.mem_write(FB,b'\x18'*T.N);self.put(0xc09c3038,1)
+        self.props.update({6:0,24:0,5:0});self.put(0xc150f9f0,400)
+        self.put(0xc14010c4,75);self.put(0xc1424afc,1276);self.u.mem_write(0xc09b7eea,b'\1')
+        self.u.mem_write(0xc1424a2c,b'2.8\0');self.u.mem_write(0xc142496c,b'1/125\0')
+        def allowed(*args):self.ret(1)
+        self.u.hook_add(UC_HOOK_CODE,allowed,begin=0x1597ec,end=0x1597ec)
+        def tap():
+            for event in (0x400d0,0x400d1):self.hud_msg(event,568,452)
+        def turn(d):self.hud_msg(0x200c1,delta=d)
+        def screen():
+            self.paint();return np.frombuffer(self.u.mem_read(FB,T.N),np.uint8).reshape(480,720)
+        self.hud_msg(0x400d0,568,450);self.hud_msg(0x400d3,568,300);self.hud_msg(0x400d1,568,450)
+        self.assertEqual(self.val('dial_selected'),0)
+        self.save_viewfinder('v61-auto.png',screen())
+        tap();self.assertEqual((self.val('dial_selected'),self.props[6]),(15,0))
+        for a in (0xc14098a0,0xc15147c8):
+            self.put(a,1);turn(-1);self.assertEqual(self.props[6],0);self.put(a,0)
+            if not self.val('dial_selected'):tap()
+        for d,v in [(-1,37),(-1,38),(-1,39),(1,38)]:
+            turn(d);self.assertEqual((self.props[6],self.props[24]),(5,v))
+        pix=screen();self.assertGreater((pix[444:474,526:636]==0xe3).sum(),60)
+        self.save_viewfinder('v61-kelvin.png',pix)
+        forwarded=[]
+        def original(u,pc,size,_):
+            forwarded.append(self.word(self.reg(1)+8));self.ret(0)
+        self.put(S['g_orig_global_msg'],0x15ffb5c)
+        self.u.hook_add(UC_HOOK_CODE,original,begin=0x15ffb5c,end=0x15ffb5c)
+        self.hud_msg(0x10054)
+        self.assertEqual((self.props[6],self.props[24],self.val('dial_selected')),(0,38,15))
+        self.save_viewfinder('v61-awb.png',screen())
+        turn(-1);self.hud_msg(0x10056);self.hud_msg(0x10055)
+        self.assertEqual((self.props[6],self.props[24]),(5,39));self.assertFalse(forwarded)
+        self.hud_msg(0x10054);self.hud_msg(0x10030);self.hud_msg(0x10055)
+        self.assertEqual(forwarded,[0x10030]);self.assertEqual(self.props[6],0)
+        self.hud_msg(0x10054);self.hud_msg(0x10055)
+        self.assertEqual(forwarded,[0x10030,0x10054,0x10055])
+        tap();turn(1)
+        for i,d in ((54,-1),(0,1)):
+            self.props[24]=i;turn(d);self.assertEqual(self.props[24],i)
+        tap();self.assertEqual(self.props[6],0)
+        self.hud_msg(0x10030);self.assertEqual(self.val('dial_selected'),0)
+        for event in (0x400d0,0x400d1):self.hud_msg(event,318,452)
+        self.assertEqual(self.val('dial_selected'),4);self.save_viewfinder('v61-ev.png',screen())
+
+    def init_ev(self):
+        self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
+        self.props[0x12]=0
+        self.ev_writes=[]
         calls=[]
         def job(u,pc,size,_):
             self.assertEqual(self.reg(0),0x12)
-            if pc==0x15a7e0:self.props[0x12]=self.reg(1)
+            if pc==0x15a7e0:
+                self.props[0x12]=self.reg(1);self.ev_writes.append(self.reg(1))
             else:calls.append((pc,self.props[0x12]))
             self.ret(0)
         for pc in (0x15a7e0,0x15a5b0,0x15ca80):self.u.hook_add(UC_HOOK_CODE,job,begin=pc,end=pc)
+        return calls
+
+    def test_ev_dial(self):
+        calls=self.init_ev()
         def digits():
-            return np.frombuffer(self.u.mem_read(FB+444*720,30*720),np.uint8).reshape(30,720)[:,376:455].tobytes()
+            return np.frombuffer(self.u.mem_read(FB+444*720,30*720),np.uint8).reshape(30,720)[:,340:408].tobytes()
         for mode in (1,2,3):
             self.put(0xc09c3038,mode);self.props[0x12]=0;calls.clear()
             for e in (0x400d0,0x400d1):self.hud_msg(e,392,450)
             self.assertEqual(self.val('dial_selected'),4)
-            self.paint();self.assertEqual(self.u.mem_read(FB+438*720+325,1)[0],0xea)
+            self.paint();self.assertEqual(self.u.mem_read(FB+426*720+325,1)[0],0xea)
             zero=digits()
             for d,v in [(1,16),(-1,0),(-1,15),(-1,14)]:
                 self.ms+=20;self.hud_msg(0x200c1,delta=d);self.assertEqual(self.props[0x12],v)
@@ -1428,6 +1508,143 @@ class Page(unittest.TestCase):
             self.paint();readings.add(digits())
         self.assertEqual(len(readings),3)
 
+    @unittest.skipIf(EV_DRAG,'dial-only build')
+    def test_ev_dial_only(self):
+        self.init_ev()
+        for mode in (1,2,3):
+            self.put(0xc09c3038,mode);self.props[0x12]=0;self.ev_writes.clear()
+            for x in (305,405):
+                self.hud_msg(0x400d0,350,449);self.hud_msg(0x400d3,x,449)
+                self.hud_msg(0x400d1,x,449);self.assertFalse(self.ev_writes)
+            self.hud_msg(0x400d0,350,449);self.hud_msg(0x400d1,350,449)
+            self.hud_msg(0x200c1,delta=-1);self.assertEqual(self.ev_writes,[15])
+
+    @unittest.skipUnless(EV_DRAG,'requires touch EV')
+    def test_ev_drag(self):
+        self.init_ev()
+        self.u.mem_write(FB,b'\x18'*T.N);self.props.update({5:3,6:0})
+        self.u.mem_write(0xc1424a2c,b'2.8\0');self.u.mem_write(0xc142496c,b'1/125\0')
+        self.put(0xc14010c4,75);self.put(0xc1424afc,1276);self.u.mem_write(0xc09b7eea,b'\1')
+        forwarded=[]
+        def original(*args):forwarded.append(self.word(self.reg(1)+8));self.ret(0)
+        self.put(S['g_orig_global_msg'],0x15ffb5c)
+        self.u.hook_add(UC_HOOK_CODE,original,begin=0x15ffb5c,end=0x15ffb5c)
+        def view():
+            self.paint()
+            return np.frombuffer(self.u.mem_read(FB,T.N),np.uint8).reshape(480,720)
+        for mode in (1,2,3):
+            self.put(0xc09c3038,mode);self.props[0x12]=0;self.ev_writes.clear()
+            self.hud_msg(0x400d0,300,416);self.hud_msg(0x400d1,311,419)
+            self.assertEqual(self.val('dial_selected'),4);self.assertFalse(self.ev_writes)
+            self.hud_msg(0x400d0,350,449)
+            self.hud_msg(0x200c1,delta=1);self.assertFalse(self.ev_writes)
+            for x,thirds in ((362,1),(422,6),(719,15),(350,0),(0,-15),(314,-3)):
+                self.hud_msg(0x400d3,x,446)
+                self.assertEqual(self.word(0xc09b7ef4),15+thirds)
+                self.assertEqual(self.props[0x12],self.word(0x619d54+4*(15+thirds)))
+                if mode==1:
+                    self.assertTrue(self.call(S['hud_changed']))
+                    pix=view();self.assertEqual(pix[465,355+3*thirds],0xe3)
+                    self.assertTrue((pix[460,302:408]==0xe3).any())
+                    if thirds==6:self.save_viewfinder('v61-ev-slide.png',pix)
+            self.hud_msg(0x400d8,314,446);self.hud_msg(0x400d1,350,449)
+            self.assertTrue(self.call(S['hud_changed']))
+            self.assertEqual(self.ev_writes,[15,10,1,0,30,18])
+            self.assertEqual((self.val('hud_down'),self.val('dial_selected')),(0,4))
+            self.hud_msg(0x200c1,delta=-1);self.assertEqual(self.props[0x12],17)
+            self.hud_msg(0x400d0,409,479);self.hud_msg(0x400d1,433,475)
+            self.assertEqual(self.props[0x12],0)
+        self.assertEqual(self.props[5],3);self.assertFalse(forwarded)
+        self.hud_msg(0x400d0,360,310);self.hud_msg(0x400d1,360,310)
+        self.assertEqual(forwarded,[0x400d0,0x400d1])
+
+    @unittest.skipUnless(EV_DRAG,'requires touch EV')
+    def test_ev_drag_cancel(self):
+        self.init_ev()
+        def finish():
+            self.hud_msg(0x400d3,490,449);self.hud_msg(0x400d1,490,449)
+            self.assertEqual((self.val('hud_down'),self.val('dial_selected')),(0,0))
+            self.assertFalse(self.ev_writes)
+        for mode in (0,4,5):
+            self.put(0xc09c3038,mode);self.hud_msg(0x400d0,352,449);finish()
+        self.put(0xc09c3038,1)
+        for event in (0x10030,0x10032,0x200c0,0x400da,0x400db,0x400d6,0x400d7,0x400d3):
+            self.hud_msg(0x400d0,352,449);self.hud_msg(event,365,400);finish()
+        for addr,v in ((0xc14098a0,1),(0xc15147c8,1),(0xc09c3038,3),(0xc1514764,1),
+                       (0xc1469c58,2<<16),(0xc1401120,1<<24)):
+            old=self.word(addr);self.hud_msg(0x400d0,352,449);self.put(addr,v)
+            self.hud_msg(0x400d3,402,449);self.put(addr,old);finish()
+        self.hud_msg(0x400d0,352,449);self.ms+=13000;finish()
+        self.roll=1;self.hud_msg(0x400d0,352,449);self.roll=0;finish()
+        self.props[0x12]=255;self.hud_msg(0x400d0,352,449);finish()
+
+    @unittest.skipUnless(EV_DRAG,'requires touch EV')
+    def test_ev_panel_drag(self):
+        from touchsim import Sim
+        calls=self.init_ev();sim=Sim();events=[];seen=[]
+        def post(*args):
+            self.assertEqual(self.reg(2),4)
+            self.jobs.append((self.reg(0),self.word(self.reg(1))));self.ret(0)
+        self.u.hook_add(UC_HOOK_CODE,post,begin=0x254e8,end=0x254e8)
+        def run(job):
+            fn,ticket=job;self.put(MSG+96,ticket);self.call(fn,MSG+96)
+        for i in range(86):
+            self.ms=1000+i*10
+            sim.report(self.ms,(1 if i==0 else 3 if i==85 else 2,350+min(i,84)*2,451))
+            self.u.mem_write(0xc1469c48,bytes(sim.e.read_bytes(0xc1469c48,28)))
+            for _,event,_,x,y,_,_ in sim.out:
+                events.append(event);self.hud_msg(event,x,y)
+            sim.out.clear()
+            if i%10==0:
+                self.call(S['lut_tick']);self.call(S['lut_tick'])
+                self.assertLessEqual(len(self.jobs),1)
+                if self.jobs:run(self.jobs.pop())
+                seen.append(self.props[0x12])
+        self.assertNotIn(0x400d3,events);self.assertIn(0x400d1,events)
+        self.assertEqual(seen,[0,15,13,11,10,8,6,5,3])
+        self.assertEqual(self.props[0x12],2)  # Last panel position, not the UP midpoint.
+        self.assertNotIn(0x15ca80,[pc for pc,v in calls])
+        for ms in (120,400,400):self.ms+=ms;self.call(S['lut_tick'])
+        self.assertEqual([v for pc,v in calls if pc==0x15ca80],[2])
+        # A pending poll must not change a new touch or outlive the photo page.
+        def queue():
+            self.put(0xc1469c58,1<<16);self.put(0xc1469c4c,350<<16);self.put(0xc1469c50,451)
+            self.hud_msg(0x400d0,350,451);self.put(0xc1469c4c,280<<16);self.call(S['lut_tick'])
+            return self.jobs.pop()
+        old=queue();self.hud_msg(0x10030);self.hud_msg(0x400d1,280,451)
+        new=queue();run(old);self.assertEqual(self.props[0x12],2)
+        self.put(T.PAGE,PANEL);self.call(S['lut_tick']);self.put(T.PAGE,T.PHOTO);run(new)
+        self.assertEqual((self.val('dial_selected'),self.props[0x12]),(0,2))
+
+    def test_ev_scale(self):
+        self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
+        self.u.mem_write(FB,b'\x18'*T.N);self.props.update({5:3,6:0})
+        self.u.mem_write(0xc1424a2c,b'2.8\0');self.u.mem_write(0xc142496c,b'1/125\0')
+        self.put(0xc14010c4,75);self.put(0xc1424afc,1276);self.u.mem_write(0xc09b7eea,b'\1')
+        def draw(step):
+            self.props[0x12]=self.word(0x619d54+4*(15+step));self.paint()
+            return np.frombuffer(self.u.mem_read(FB,T.N),np.uint8).reshape(480,720)
+        base=draw(0);self.save_viewfinder('v61-ev-zero.png',base)
+        self.assertEqual(base[454,340],0xdb)
+        self.assertFalse((base[426:478,383:410]==0xdb).any())
+        for sign,name in [(1,'plus'),(-1,'minus')]:
+            zero=310 if sign>0 else 400
+            for n in range(1,16):
+                pix=draw(sign*n)
+                np.testing.assert_array_equal(pix[426:,:300],base[426:,:300])
+                np.testing.assert_array_equal(pix[426:,410:],base[426:,410:])
+                dots=[zero+sign*18*k for k in range(1,6)]
+                self.assertTrue((pix[452,dots]==0xdb).all())
+                self.assertEqual((pix[452,300:410]==0xdb).sum(),5*5+4)
+                bars=[zero+sign*6*k for k in range(16)]
+                np.testing.assert_array_equal(pix[466,bars]==0xdb,np.arange(16)<=n)
+                if n in (2,15):self.save_viewfinder(f'v61-ev-{name}-{n}.png',pix)
+            np.testing.assert_array_equal(draw(0)[426:],base[426:])
+        for event in (0x400d0,0x400d1):self.hud_msg(event,350,456)
+        pix=draw(2);self.assertEqual(pix[466,322],0xe3)
+        self.assertFalse((pix[426:478,300:410]==0xdb).any())
+        self.save_viewfinder('v61-ev-selected.png',pix)
+
     @unittest.skipIf('isp1_bound' in S and not T.TNCS and not ('isp13_match' in S and os.getenv('M1_ISP_IMAGE')),
                      'requires f3 AE or a matching ISP v1.3 image on the photo simulator')
     def test_manual_meter_live(self):
@@ -1444,26 +1661,32 @@ class Page(unittest.TestCase):
         self.assertEqual(a.half(ae.LINE),15324)
         labels=[]
         def output(u,pc,size,_):
-            if self.reg(0)==376:
+            if 300<=self.reg(0)<410 and self.reg(1)>=426:
                 labels.append(bytes(u.mem_read(self.reg(2),5)).split(b'\0')[0])
         self.u.hook_add(UC_HOOK_CODE,output,begin=S['hud_text'],end=S['hud_text'])
-        def repeat(label):
+        def repeat(step):
             labels.clear();self.put(T.MASK,0)
             self.call(0x15f9034,T.REPEAT,0)
-            self.assertEqual(self.word(T.MASK),int(label is not None))
-            self.assertEqual(labels,[] if label is None else [label])
-            return np.frombuffer(self.u.mem_read(FB+438*720,42*720),np.uint8).reshape(42,720)
-        repeat(b'--')
+            self.assertEqual(self.word(T.MASK),int(step is not None))
+            pix=np.frombuffer(self.u.mem_read(FB+426*720,54*720),np.uint8).reshape(54,720)
+            if step is None:self.assertEqual(labels,[])
+            elif step=='unknown':self.assertEqual(labels,[b'--'])
+            elif not step:self.assertEqual(labels,[b'0'])
+            else:
+                self.assertEqual(labels,[b'0',b'-5' if step<0 else b'+5'])
+                self.assertEqual((pix[40,300:410]==0xdb).sum(),4*(1+abs(step)))
+            return pix
+        repeat('unknown')
         rows=[]
-        for i,(y,label) in enumerate(((1934,b'-2.0'),(3869,b'-1.0'),(7738,b'0.0'),(15476,b'+1.0'))):
+        for i,(y,step) in enumerate(((1934,-6),(3869,-3),(7738,0),(15476,3))):
             scene=13276+i*ae.Q
             a.start(scene,14300,sensor=(250,100,160,y))
             self.assertEqual(a.half(ae.METER),scene)
             a.apply()
-            rows.append(repeat(label))
+            rows.append(repeat(step))
             if 'stock_isp_resume' in S or 'isp13_match' in S or T.TNCS:
                 self.assertEqual(T.SoftPeak.status(self,'/lut')['mMeter'],10+3*i)
-        self.assertEqual(len({row[:,376:455].tobytes() for row in rows}),4)
+        self.assertEqual(len({row[:,340:408].tobytes() for row in rows}),4)
         # Constant light does not wake the renderer. Switching preview off
         # leaves the meter live, but the stock brightness target untouched.
         a.start(16348,14300,sensor=(250,100,160,15476));a.apply()
@@ -1471,11 +1694,11 @@ class Page(unittest.TestCase):
         self.put(S['preview_on'],0)
         a.start(14300,14300,sensor=(250,100,160,3869))
         self.assertEqual(a.apply(),14300)
-        np.testing.assert_array_equal(repeat(b'-1.0'),rows[1])
-        self.put(ae.KEY,2);a.start(14300);a.apply();repeat(b'--')
-        self.put(ae.KEY,1);a.start(14300);a.apply();repeat(b'-1.0')
-        a.capture_line(1,4);a.start(14300);a.apply();repeat(b'0.0')
-        a.capture_line(4,4);repeat(b'--')
+        np.testing.assert_array_equal(repeat(-3),rows[1])
+        self.put(ae.KEY,2);a.start(14300);a.apply();repeat('unknown')
+        self.put(ae.KEY,1);a.start(14300);a.apply();repeat(-3)
+        a.capture_line(1,4);a.start(14300);a.apply();repeat(0)
+        a.capture_line(4,4);repeat('unknown')
         preview=OUT/'preview';preview.mkdir(exist_ok=True)
         Image.fromarray(T.palette()[np.vstack(rows)]).save(preview/'m_meter.png')
 
@@ -1491,7 +1714,7 @@ class Page(unittest.TestCase):
         a.put(0xc146f5d4,ae.SP+0x3900)  # AE diagnostics buffer
         labels=[]
         def output(u,pc,size,_):
-            if self.reg(0)==517:
+            if 410<=self.reg(0)<526 and self.reg(1)==447:
                 labels.append(bytes(u.mem_read(self.reg(2),7)).split(b'\0')[0])
         self.u.hook_add(UC_HOOK_CODE,output,begin=S['hud_text'],end=S['hud_text'])
         def repeat(label):
@@ -1551,6 +1774,22 @@ class Page(unittest.TestCase):
         self.hud_msg(0x200c1,delta=-1)
         self.assertEqual(self.val('ratio_choice'),9)
 
+    @unittest.skipUnless('movie_flags' in S,'V61 video menu')
+    def test_video_single_dial(self):
+        self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
+        self.props.update({0x66:5,7:0,3:2,2:2,5:3,8:0})
+        self.put(S['movie_available'],1);self.put(S['movie_flags'],1)
+        self.u.hook_add(UC_HOOK_CODE,lambda *args:self.ret(1),begin=0x1597ec,end=0x1597ec)
+        for y,delta,expected in [(14,1,6),(45,-1,5),(29,-1,0),(30,1,5)]:
+            self.hud_msg(0x3a)
+            for e in (0x400d0,0x400d1):self.hud_msg(e,350,y)
+            self.assertEqual(self.val('dial_selected'),10)
+            self.paint()
+            pix=np.frombuffer(self.u.mem_read(FB,T.N),np.uint8).reshape(480,720)
+            for top in (0,30):self.assertTrue((pix[top:top+30,306:398]==0xe3).any())
+            self.hud_msg(0x200c1,delta=delta)
+            self.assertEqual((self.props[0x66],self.props[7],self.props[3],self.val('movie_flags')),(expected,0,2,1))
+
     def test_flash_video(self):
         self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
         self.props.update({14:2,0x66:0,8:1})
@@ -1561,8 +1800,11 @@ class Page(unittest.TestCase):
         tap(245);self.call(S['lut_hud']);self.assertEqual(self.u.mem_read(FB+6*720+(203 if LAMP else 217),1)[0],0xea)
         for expected in (3,1,2):
             self.hud_msg(0x200c1,delta=1);self.assertEqual(self.props[14],expected);self.hud_msg(0x3a)
-        tap(343);self.call(S['lut_hud']);self.assertEqual(self.u.mem_read(FB+307,1)[0],0xea)
-        self.hud_msg(0x200c1,delta=1);self.assertEqual(self.props[0x66],4)
+        tap(343);self.call(S['lut_hud'])
+        self.assertEqual(self.u.mem_read(FB+307,1)[0],0xea)
+        self.props[0x66]=4  # Previous camera setting must be escapable in either direction.
+        self.hud_msg(0x200c1,delta=-1);self.assertEqual(self.props[0x66],0)
+        self.props[0x66]=4
         self.hud_msg(0x200c1,delta=1);self.assertEqual(self.val('pending_video'),6)
         self.hud_msg(0x10030);self.hud_msg(0x3a);self.call(S['lut_tick']);self.paint()
         self.assertEqual(self.props[0x66],5);self.assertEqual(self.val('pending_video'),0)
@@ -1590,10 +1832,16 @@ class Page(unittest.TestCase):
         for e in (0x400d0,0x400d1):self.hud_msg(e,544,25)
         self.call(S['lut_hud'])
         pix=np.frombuffer(self.u.mem_read(FB,T.N),np.uint8).reshape(480,720)
-        for a,b in ((0,60),(60,190),(190,325),(325,460),(460,625),(625,720)):
+        for a,b in ((0,60),(60,170),(170,300),(300,410),(410,526),(526,636),(636,720)):
             self.assertTrue((pix[444:474,a:b]==0xdb).any(),a)
-        self.assertTrue((pix[400:444]==0x18).all())
-        self.assertTrue((pix[474:]==0x18).all())
+        self.assertTrue((pix[400:426]==0x18).all())
+        self.assertTrue((pix[426:430,:300]==0x18).all())
+        self.assertTrue((pix[426:430,410:]==0x18).all())
+        self.assertTrue((pix[427,301:409]==(0xc6 if EV_DRAG else 0x18)).all())
+        self.assertTrue((pix[430:444,446:490]==0xdb).any())
+        self.assertTrue((pix[474:,:300]==0x18).all())
+        self.assertTrue((pix[474:,410:]==0x18).all())
+        self.assertTrue((pix[478:]==0x18).all())
         self.assertEqual(tuple(T.palette()[pix[9,10]]),(180,32,43))
         for mode in range(8):
             self.put(0xc09c3038,mode);self.paint()
@@ -1601,9 +1849,9 @@ class Page(unittest.TestCase):
             self.assertLessEqual(abs((xx.min()+xx.max())/2-31.5),1,mode)
             self.assertLessEqual(abs((yy.min()+yy.max())/2-24.5),1,mode)
         self.put(0xc09c3038,1);self.paint()
-        self.assertEqual((pix[17,711],pix[42,711]),(24,24))
-        self.assertEqual((pix[19,655],pix[30,668],pix[30,704]),(24,24,24))
-        self.assertEqual((pix[17,655],pix[30,658]),(0xdb,0xdb))
+        self.assertEqual((pix[17,653],pix[42,653]),(24,24))
+        self.assertEqual((pix[19,660],pix[30,672],pix[30,708]),(24,24,24))
+        self.assertEqual((pix[17,658],pix[30,653],pix[30,704]),(0xdb,0xdb,0xdb))
         self.assertTrue((pix[80:400,:680]==0x18).all())
         for band in (pix[:60],pix[400:]):self.assertGreater((band==0x18).mean(),0.6)
         p=OUT/'preview';p.mkdir(exist_ok=True)
@@ -1629,15 +1877,15 @@ class Page(unittest.TestCase):
         def render():
             self.paint()
             return np.frombuffer(self.u.mem_read(FB,T.N),np.uint8).reshape(480,720)
-        for event in (0x400d0,0x400d1):self.hud_msg(event,530,455)
+        for event in (0x400d0,0x400d1):self.hud_msg(event,470,455)
         for delta in (0,-1):
             if delta:self.hud_msg(0x200c1,delta=delta)
             pix=render()
-            self.assertGreater((pix[444:474,467:620]==0xe3).sum(),60)
-            self.assertFalse((pix[444:474,332:455]==0xe3).any())
+            self.assertGreater((pix[444:474,410:526]==0xe3).sum(),60)
+            self.assertFalse((pix[444:474,300:410]==0xe3).any())
         self.save_viewfinder('iso-selected.png',pix)
         self.hud_msg(0x10030)
-        self.assertGreater((render()[444:474,467:620]==0xdb).sum(),60)
+        self.assertGreater((render()[444:474,410:526]==0xdb).sum(),60)
 
     @unittest.skipUnless(LAMP,'V60 assist shortcut')
     def test_hud_assist(self):
@@ -1680,6 +1928,44 @@ class Page(unittest.TestCase):
         self.assertEqual(pwm[-2:],[(0,100),(0,0)])
         tap(228);self.assertEqual(self.val('dial_selected'),9)
         self.assertEqual(self.val('assist_on'),0)
+
+    @unittest.skipUnless('hud_icons' in S,'V61 icon masks')
+    def test_hud_icons(self):
+        self.init_strip();self.put(T.PAGE,T.PHOTO);self.put(S['g_orig_global_msg'],0)
+        self.u.mem_write(FB,b'\x18'*T.N);self.put(0xc09c3038,1)
+        self.put(0xc14010c4,75);self.put(0xc150f9f0,400);self.put(0xc1424afc,1276)
+        self.u.mem_write(0xc09b7eea,b'\1')
+        self.u.mem_write(0xc1424a2c,b'2.8\0');self.u.mem_write(0xc142496c,b'1/125\0')
+        flashes=set();lamps=set()
+        for flash,meter in enumerate((1,2,0,1)):
+            self.props.update({14:flash,16:meter,2:2,5:0,0x66:0})
+            self.put(S['assist_on'],flash&1);self.paint()
+            p=np.frombuffer(self.u.mem_read(FB,T.N),np.uint8).reshape(480,720)
+            for cx,icons in ((228,flashes),(280,lamps)):
+                glyph=p[10:51,cx-20:cx+21]
+                self.assertTrue((glyph[[0,-1]]==0x18).all())
+                self.assertTrue((glyph[:,[0,-1]]==0x18).all())
+                self.assertGreater((glyph==0xdb).sum(),100);icons.add(glyph.tobytes())
+            self.assertEqual(p[459,30]==0xdb,meter!=2)
+            self.assertEqual(p[459,22]==0xdb,meter!=0)
+            frame=p[444:475,15:46]==0xdb
+            self.assertTrue(np.array_equal(frame,frame[:,::-1]))
+            dot=frame[11:20,11:20]
+            self.assertTrue(np.array_equal(dot,dot[::-1]))
+            self.assertFalse(frame[26,15]);self.assertTrue(frame[15,1])
+            self.save_viewfinder('v61-icons-%d.png'%flash,p)
+        self.assertEqual((len(flashes),len(lamps)),(4,2))
+        self.assertTrue((p[9:16,577:649]==0x18).all())
+        self.assertTrue((p[41:51,577:649]==0x18).all())
+        self.put(S['sp_on'],1);self.paint()
+        peak=np.frombuffer(self.u.mem_read(FB,T.N),np.uint8).reshape(480,720)
+        self.assertTrue((peak[43:46,592:634]==0xed).all())
+        self.assertTrue(np.array_equal(peak[:42,574:652],p[:42,574:652]))
+        self.save_viewfinder('v61-peak-on.png',peak)
+        for event in (0x400d0,0x400d1):self.hud_msg(event,228,30)
+        self.paint();p=np.frombuffer(self.u.mem_read(FB,T.N),np.uint8).reshape(480,720)
+        self.assertTrue((p[15:46,213:244]==0xe3).any())
+        self.assertFalse((p[15:46,265:296]==0xe3).any())
 
     @unittest.skipIf(LAMP,'Wi-Fi status replaced by assist shortcut')
     def test_hud_wifi(self):
@@ -1859,9 +2145,9 @@ class Page(unittest.TestCase):
         for addr in (0x1607bbc,0x1607dd4):self.assertEqual(self.word(addr),S['album_wheel'])
         self.assertEqual(self.call(S['album_wheel'],0xc09cc7f0,MSG),0x184ae4)
         self.put(MSG+8,0x400d6)
-        self.assertEqual(self.call(S['album_wheel'],0xc09cc7f0,MSG),0x1604664)
+        self.assertEqual(self.call(S['album_wheel'],0xc09cc7f0,MSG),0x184ae4)
         wheel(1);self.assertEqual(self.val('album_native'),0)
-        self.assertEqual(self.call(S['album_wheel'],0xc09cc7f0,MSG),0x1604664)
+        self.assertEqual(self.call(S['album_wheel'],0xc09cc7f0,MSG),0x184ae4)
         self.grade_tap(686,366)
         for _ in range(4):wheel(-1)
         self.assertEqual(self.props[0x80],6)
@@ -1892,19 +2178,136 @@ class Page(unittest.TestCase):
     @unittest.skipUnless('album_wheel' in S,'R3 playback')
     def test_r3_album(self):
         self.init_strip();album=0xc09cc7f0
-        for addr,val in ((T.PAGE,album),(0x416d64dc,1),(0xc144b82c,0),(0xc144b948,0),
+        for addr,val in ((T.PAGE,album),(0xc144b93c,8),(0xc144b78c,100),(0xc144b82c,0),(0xc144b948,0),
                          (0xc144b94c,0),(0xc144b950,0xffffffff),(MSG+8,0x200c1),(MSG+32,0x200c1)):
             self.put(addr,val)
         seen=[]
-        def hit(u,pc,size,_):seen.append(pc);self.ret(0)
-        for addr in (0x1602954,0x1604444,0x1820a4,0x1823a8):
+        def hit(u,pc,size,_):
+            seen.append((pc,self.reg(0)) if pc==0x183080 else pc);self.ret(0)
+        for addr in (0x1602954,0x1604444,0x1820a4,0x1823a8,0x183080):
             self.u.hook_add(UC_HOOK_CODE,hit,begin=addr,end=addr)
         for native in (0,1):
             self.put(S['album_native'],native)
             for delta,zoom in ((1,0x1820a4),(0xffffffff,0x1823a8)):
                 seen.clear();self.put(MSG+64,delta)
                 self.call(self.word(0x1607bbc),album,MSG)
-                self.assertEqual(seen,[zoom] if native else [0x1602954,0x1604444])
+                self.assertEqual(seen,[zoom] if native else [(0x183080,int(delta==1))])
+        self.put(S['album_native'],0)
+        def dispatch(event,delta=1):
+            self.put(MSG+8,event);self.put(MSG+32,event);self.put(MSG+64,delta&0xffffffff)
+            self.call(S['album_wheel'],album,MSG)
+        self.put(0xc144b78c,200);seen.clear()
+        dispatch(0x200c1);dispatch(0x200c1,-1)
+        self.assertEqual(seen,[0x1820a4,0x1823a8])
+        self.put(0xc144b78c,100);seen.clear();self.put(0xc144b82c,1)
+        dispatch(0x200c1);dispatch(0x200c1,-1)
+        self.assertFalse(seen);self.assertEqual(self.val('album_pending'),2)
+        self.put(0xc144b82c,0);jobs=[]
+        def post(u,pc,size,_):jobs.append((self.reg(0),self.word(self.reg(1))));self.ret(0)
+        self.u.hook_add(UC_HOOK_CODE,post,begin=0x254e8,end=0x254e8)
+        self.call(S['album_tick'],self.ms-1);self.call(S['album_tick'],self.ms)
+        self.assertEqual(len(jobs),1)
+        fn,stamp=jobs.pop();self.put(MSG+96,stamp);self.call(fn,MSG+96)
+        self.assertEqual(seen,[(0x183080,0)])
+        self.put(0xc144b82c,1);dispatch(0x200c1);self.put(0xc144b82c,0)
+        self.call(S['album_tick'],self.ms);self.assertEqual(len(jobs),1)
+        seen.clear()
+        self.u.hook_add(UC_HOOK_CODE,hit,begin=0x184ae4,end=0x184ae4)
+        for event in (0x400d0,0x400da,0x400d3,0x400d6,0x400db,0x400d1):dispatch(event)
+        self.call(fn,MSG+96);self.assertEqual(seen,[0x184ae4]*6)
+        self.assertFalse(self.val('album_pending'))
+        self.put(0xc144b94c,2);dispatch(0x200c1);self.assertEqual(seen[-1],0x184ae4)
+        self.put(0xc144b94c,0);dispatch(0x200c1);self.assertEqual(seen[-1],(0x183080,1))
+        self.put(0xc144b82c,1);dispatch(0x200c1);self.call(S['album_tick'],self.ms+400)
+        self.assertFalse(self.val('album_pending'))
+
+    @unittest.skipUnless('album_pinch' in S,'V61 native playback steps')
+    def test_album_index_wrap(self):
+        self.init_strip();album=0xc09cc7f0
+        for addr,val in ((T.PAGE,album),(album,0xa00),(0xc144b964,0xc09bbf58),(0xc144b93c,8),
+                         (0xc144b78c,100),(0xc144b950,0xffffffff),(MSG+8,0x200c1),(MSG+32,0x200c1)):
+            self.put(addr,val)
+        loads=[]
+        # Run the stock page-step and both index handlers. Stop only at UI and file services.
+        def observe(u,pc,size,_):
+            if pc==0x17de20:loads.append((self.reg(0),self.reg(1),self.reg(2)))
+            self.ret(0)
+        for pc in (0x14b4c0,0x185224,0x17de20,0x28de4,0x14bc80):
+            self.u.hook_add(UC_HOOK_CODE,observe,begin=pc,end=pc)
+        for index,delta in ((0,1),(2,1),(7,-1),(4,-1)):
+            self.put(0xc144b938,index);self.put(MSG+64,delta&0xffffffff)
+            self.call(S['album_wheel'],album,MSG)
+            target=(index-delta)%8
+            self.assertEqual(self.word(0xc144b938),target)
+            self.assertEqual(loads,[(target,0x182ec4,2)])
+            loads.clear()
+
+    @unittest.skipUnless('play_begin' in S,'V61 still orientation')
+    def test_album_orientation(self):
+        self.init_strip();album=0xc09cc7f0
+        for addr,val in ((T.PAGE,album),(album,0xa00),(S['g_orig_global_msg'],0),(0xc144b93c,8),
+                         (0xc144b938,3),(0xc144b78c,100),(0xc144b82c,0),(0xc144b948,0),
+                         (0xc144b94c,0),(0xc144b950,0xffffffff),(0xc144b940,0)):
+            self.put(addr,val)
+        self.assertEqual(self.u.mem_read(S['play_ready'],1)[0],1)
+        def service(u,pc,size,_):
+            if pc==0x1a5b0:return self.ret(file)
+            self.fail('unexpected rotation sensor or reload %#x'%pc)
+        for pc in (0x125ebc,0x1a5b0,0x254e8,0x17de20):
+            self.u.hook_add(UC_HOOK_CODE,service,begin=pc,end=pc)
+        for enabled,hdmi in ((0,0),(1,1),(1,0),(0,1)):
+            for file in (1,6,8,3,0,99):
+                self.put(S['portrait_on'],enabled);self.put(0xc150b2bc,hdmi)
+                self.call(S['play_begin'],3)
+                expected=1 if enabled and not hdmi and file in (6,8) else file
+                self.assertEqual(self.call(S['play_exif'],0),expected)
+                self.assertEqual(self.call(S['play_exif'],1),file)
+                self.put(S['portrait_on'],1-enabled)
+                for t in (1000,1200,1400):self.call(S['album_tick'],t)
+                self.assertEqual(self.call(S['play_exif'],0),expected)
+
+    @unittest.skipUnless('play_zoom_done' in S,'V61 scroll touch')
+    def test_album_touch_priority(self):
+        self.init_strip();album=0xc09cc7f0
+        for addr,val in ((T.PAGE,album),(album,0xa00),(S['g_orig_global_msg'],0),(0xc144b93c,8),
+                         (0xc144b938,3),(0xc144b78c,100),(0xc144b82c,1),(0xc144b948,0),
+                         (0xc144b94c,0),(0xc144b950,0xffffffff),(MSG+8,0x200c1),(MSG+32,0x200c1),(MSG+64,1)):
+            self.put(addr,val)
+        jobs=[];seen=[]
+        def service(u,pc,size,_):
+            if pc==0x254e8:jobs.append((self.reg(0),self.word(self.reg(1))))
+            else:seen.append(pc)
+            self.ret(0)
+        for pc in (0x254e8,0x184ae4,0x183080):self.u.hook_add(UC_HOOK_CODE,service,begin=pc,end=pc)
+        def dispatch(event):
+            self.put(MSG+8,event);self.put(MSG+32,event);self.put(MSG+64,1)
+            self.call(S['album_wheel'],album,MSG)
+        dispatch(0x200c1);self.put(0xc144b82c,0);self.call(S['album_tick'],self.ms)
+        fn,ticket=jobs.pop()
+        self.hud_msg(0x400d0);dispatch(0x200c1)
+        self.hud_msg(0x400db);dispatch(0x400d8);dispatch(0x200c1)
+        self.put(0xc144b82c,1);self.put(0xc144b78c,200)
+        for event in (0x400d1,0x400d0,0x400d2):
+            self.u.mem_write(0xc144b794,b'\x23'*10)
+            self.hud_msg(event)
+            self.assertEqual(self.u.mem_read(0xc144b794,1)[0],0)
+            self.assertEqual(struct.unpack('<4H',self.u.mem_read(0xc144b796,8)),(65535,65535,0,0))
+        self.put(0xc144b82c,0);self.put(0xc144b78c,100)
+        self.put(MSG+96,ticket);self.call(fn,MSG+96)
+        self.assertFalse(seen)
+        dispatch(0x200c1);self.assertEqual(seen,[0x183080])
+
+    @unittest.skipUnless('album_pinch' in S,'V61 pinch guard')
+    def test_album_pinch_share(self):
+        self.init_strip();album=0xc09cc7f0
+        for addr,val in ((T.PAGE,album),(album,0xa00),(S['g_orig_global_msg'],0),
+                         (0xc144b78c,100),(0xc144b82c,0),(0xc144b948,0),(0xc144b94c,0)):
+            self.put(addr,val)
+        for event in (0x400d0,0x400da,0x400d6,0x400db,0x400d6,0x400d1):self.hud_msg(event)
+        self.put(0xc144b78c,200);self.hud_msg(0x400d6)
+        self.assertFalse(self.page)
+        self.put(0xc144b78c,100);self.hud_msg(0x400d0);self.hud_msg(0x400d6)
+        self.assertEqual(self.page,[0x4004])
 
     @unittest.skipUnless('zoom_window' in S,'R3 JPEG crop')
     def test_r3_zoom_shot(self):

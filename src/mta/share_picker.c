@@ -62,7 +62,8 @@ static size_t thumb_read(JDEC *jd, uint8_t *out, size_t len) {
     u32 done=0;
     while (done<len) {
         if (in->at==in->available) {
-            u32 ask=in->left>SHARE_BYTES ? SHARE_BYTES : in->left;
+            u32 ask=in->left>THUMB_INPUT ? THUMB_INPUT : in->left;
+            in->fh[3]=0;
             if (!ask || file_read(in->fh,block,ask) || !in->fh[3] || in->fh[3]>ask) break;
             in->at=0;
             in->available=in->fh[3];
@@ -80,11 +81,16 @@ static size_t thumb_read(JDEC *jd, uint8_t *out, size_t len) {
 static int thumb_out(JDEC *jd, void *buf, JRECT *r) {
     thumb_input *in=jd->device;
     const u8 *src=buf;
-    if (r->right>=80 || r->bottom>=60 || (r->left&1) || !(r->right&1)) return 0;
+    if (r->right>=80 || r->bottom>=60 || (r->left&3) || (r->right&3)!=3) return 0;
+    /* Half-size JPEG blocks contain multiples of four pixels. Keep both
+     * halves of each 24-bit group independent of MCU delivery order. */
     for (unsigned y=r->top;y<=r->bottom;y++) {
-        u8 *dst=in->pixels+y*40+r->left/2;
-        for (unsigned x=r->left;x<=r->right;x+=2,src+=2)
-            *dst++=(src[0]&0xf0)|(src[1]>>4);
+        for (unsigned x=r->left;x<=r->right;x+=4,src+=4) {
+            u8 *dst=in->pixels+y*30+(x/8)*3;
+            unsigned v=(src[0]>>5)|(src[1]>>5)<<3|(src[2]>>5)<<6|(src[3]>>5)<<9;
+            if(x&4) {dst[1]=(dst[1]&15)|(v<<4);dst[2]=v>>4;}
+            else {dst[0]=v;dst[1]=(dst[1]&240)|(v>>8);}
+        }
     }
     return 1;
 }
@@ -106,7 +112,7 @@ static int thumbnail(unsigned slot) {
         u8 sig[2];
         if (thumb_read(&jd,sig,2)==2 && sig[0]==0xff && sig[1]==0xd8 && in.at==2) {
             in.at=0;
-            ok=jd_prepare(&jd,thumb_read,PICK->jpeg_pool,sizeof(PICK->jpeg_pool),&in)==JDR_OK &&
+            ok=jd_prepare(&jd,thumb_read,(void *)(SHARE_BLOCK+THUMB_INPUT),THUMB_POOL,&in)==JDR_OK &&
                jd.width==160 && jd.height==120 && jd_decomp(&jd,thumb_out,1)==JDR_OK;
         }
     }
@@ -119,7 +125,7 @@ static int thumbnail(unsigned slot) {
 static void share_worker(u32 *arg) {
     u32 epoch=arg[0], first=arg[1], total=arg[2], i=arg[3];
     if (!i && PICK->epoch==epoch) list_page(epoch,first,total);
-    for (unsigned end=i+2;i<end && first+i<total && PICK->epoch==epoch;i++) {
+    for (unsigned end=i+2;i<end && i<SHARE_TILES && first+i<total && PICK->epoch==epoch;i++) {
         PICK->image[i]=thumbnail(i);
         if (PICK->epoch!=epoch) break;
         __asm__ volatile("" ::: "memory");
@@ -163,7 +169,7 @@ unsigned share_mark(unsigned slot) {
 }
 
 void share_toggle(unsigned slot) {
-    if (PICK->published!=PICK->epoch || slot>=PICK->ready || !PICK->path[slot][0]) return;
+    if (PICK->published!=PICK->epoch || slot>=SHARE_TILES || slot>=PICK->ready || !PICK->path[slot][0]) return;
     unsigned mark=share_mark(slot);
     if (mark) {
         for (unsigned i=mark;i<PICK->count;i++)

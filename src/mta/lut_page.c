@@ -34,6 +34,7 @@ _Static_assert(BANK + sizeof(struct bank) <= MTA_RAM+0x3000u, "bank overlaps TLS
 _Static_assert(GAMMA+8192==0x0164FF00u, "ADRP boundary");
 static volatile u32 second, loaded;
 volatile u32 dial_selected,drawer,hud_down;
+static volatile u8 wb_circle;
 static volatile u32 painted;
 #if LUT_TNCS == 59
 static volatile u32 painted_auto_iso;
@@ -54,7 +55,8 @@ volatile u32 lut_live,lut_aux;
 #endif
 static u32 channel,control,panel_slot;
 static volatile u32 grade_rev;
-static volatile u32 pending_mix,mix_time,pending_video;
+static volatile u32 pending_mix,mix_time;
+static volatile u32 pending_video,pending_until;
 extern void open_peak_settings(void);
 extern void converter(u32,u32), live_apply(u32);
 extern u32 slot_now(void);
@@ -176,12 +178,12 @@ void lut_load_bank(void) {
     u32 off=0;
     if(n>=368 && n<=sizeof(*b)) while(off<n) {
         u32 len=n-off>512?512:n-off;
+        f[3]=0;
         if(file_read(f,(void *)(BANK+off),len) || f[3]!=len) break;
         off+=len;
     }
-    file_close(f);
     error=2;
-    if (!off || off!=n) goto fail;
+    if (file_close(f) || !off || off!=n) goto fail;
     error=3;
     if (b->magic!=0x3141334Cu || !b->count || b->count>26 || b->size!=352 || n!=16+352*b->count) goto fail;
     u32 sum=0;
@@ -386,8 +388,15 @@ __asm__(
 );
 
 static void ev_tick(void);
+#ifdef EV_DIAL_ONLY
+enum { EV_DRAG=0 };
+#else
+enum { EV_DRAG=1 };
+#endif
+static void ev_touch_poll(void);
 static void action_tick(void);
 __attribute__((noinline)) void lut_tick(void) {
+    if(EV_DRAG && hud_down) ev_touch_poll();
     ev_tick();
     if(pending_mix || pending_video) action_tick();
 #ifdef LUT_GRADE
@@ -405,6 +414,7 @@ __attribute__((noinline)) void lut_tick(void) {
 #endif
     if (PAGE_NOW!=PHOTO_PAGE || MOVIE || (drawer==2 && panel_slot!=grade_slot(MARK))) {
         dial_selected=hud_down=painted=drawer=0;
+        wb_circle=0;
         pending_mix=0;
     }
     if (second) {
@@ -472,11 +482,16 @@ static void rect(volatile u8 *fb,u32 x,u32 y,u32 w,u32 h,u8 color) {
 static void label(volatile u8 *fb,u32 x,u32 y,u32 i) {
     const u8 *data=i==99?(const u8 *)0x15fa5b0u:(const u8 *)profile(i)+132;
     static const u8 ink[]={0xDB,0xBB,0x86,0x16};
-    for(u32 k=0;k<88*20;++k) {
-        u32 v=i?((data[k/8]>>(k&7))&1)*3:((data[k/4]>>((k&3)*2))&3);
-        u32 row=k/88, col=k%88;
-        if (!v) continue;
-        fb[(y+row)*720+x+col]=ink[v];
+    u32 step=i?1:2;
+    fb+=y*720+x;
+    for(u32 row=0;row<20;row++,fb+=720) {
+        for(u32 col=0;col<88;col+=8/step) {
+            u32 bits=*data++;
+            for(u32 j=col;bits;j++,bits>>=step) {
+                u32 v=i?(bits&1)*3:bits&3;
+                if(v) fb[j]=ink[v];
+            }
+        }
     }
 }
 /* v149 increments MADE in exposure() and assigns SAVING once per photo,
@@ -670,15 +685,11 @@ void zoom_window(u16 *p) {
     src[2]+=((src[0]-w)/2)&~1u;src[3]+=((src[1]-h)/2)&~1u;
     src[0]=w;src[1]=h;
 }
-static u32 quick_row,album_native;
-/* Mode 2 sends only playback dial events to the stock page dispatcher. */
-u32 album_wheel(u32 page,const u32 *msg) {
-    u32 fn=album_native && msg && msg[2]==0x200c1 ? 0x184ae4u : 0x1604664u;
-    return ((u32 (*)(u32,const u32 *))fn)(page,msg);
-}
+static u32 quick_row;
+u32 album_native;
 #endif
 enum { FILM=1, APERTURE, SPEED, EV, ISO, RATIO, SIZE, FORMAT, FLASH, VIDEO, FOCUS,
-       PEAK_HIT, ASSIST, CONSUMED, TOP_HIT=72, TAP_RADIUS=28, BOTTOM_TEXT=447, TOUCH_TOP=416 };
+       PEAK_HIT, ASSIST, WB=15, CONSUMED, TOP_HIT=72, TAP_RADIUS=28, BOTTOM_TEXT=447, TOUCH_TOP=416 };
 /* Half-open hit regions. PEAK_HIT is a command, never a dial selection. */
 static const struct cell {u16 left,right,top,bottom;} cells[]={
 #if LUT_TNCS == 59
@@ -688,8 +699,8 @@ static const struct cell {u16 left,right,top,bottom;} cells[]={
 #endif
     [VIDEO]={306,398,0,TOP_HIT}, [RATIO]={398,458,0,30}, [SIZE]={398,458,30,TOP_HIT},
     [FORMAT]={458,516,0,TOP_HIT}, [FOCUS]={516,574,0,TOP_HIT}, [PEAK_HIT]={574,652,0,TOP_HIT},
-    [APERTURE]={60,190,TOUCH_TOP,480}, [SPEED]={190,325,TOUCH_TOP,480},
-    [EV]={325,460,TOUCH_TOP,480}, [ISO]={460,625,TOUCH_TOP,480}
+    [APERTURE]={60,170,TOUCH_TOP,480}, [SPEED]={170,300,TOUCH_TOP,480},
+    [EV]={300,410,TOUCH_TOP,480}, [ISO]={410,526,TOUCH_TOP,480}, [WB]={526,636,TOUCH_TOP,480}
 };
 static u32 field(int x,int y) {
     for(u32 i=FILM;i<sizeof(cells)/sizeof(*cells);i++) {
@@ -707,9 +718,15 @@ extern void hud_label(volatile u8 *,int,int,const char *,int);
 static void bottom_text(int x,const char *s,int end) {
     hud_text(x,BOTTOM_TEXT,s,end,0);
 }
-static volatile u32 pending_until,revision;
+static volatile u32 revision;
 static u32 ev_last,ev_live;
 static u8 ev_mode,ev_dirty;
+enum { EV_COMPENSATION=32, EV_SLIDING, EV_SHIFT=26, EV_STEP_PX=12, EV_TIMEOUT=12000 };
+static volatile struct {
+    u32 serial,queued,started,xy;
+    u8 mode,origin,panel;
+} ev_touch;
+
 static int ev_index(void) {
     u32 value=get_prop(0x12);
     for(int i=0;i<31;i++) if(MEM32(0x619d54u+4*i)==value) return i;
@@ -719,7 +736,7 @@ static void ev_tick(void) {
     if(!ev_mode) return;
     if(ev_mode!=MEM32(0xc09c3038u) || MOVIE) {ev_mode=0;return;}
     u32 now=now_ms();
-    if(PAGE_NOW!=PHOTO_PAGE || now-ev_last>=400) {
+    if(PAGE_NOW!=PHOTO_PAGE || ((!EV_DRAG || hud_down!=EV) && now-ev_last>=400)) {
         ev_mode=0;
         ((void (*)(u32))0x15ca80u)(0x12);
     } else if(ev_dirty && now-ev_live>=100) {
@@ -727,14 +744,16 @@ static void ev_tick(void) {
         ((void (*)(u32))0x15a5b0u)(0x12);
     }
 }
-static void ev_step(u32 delta) {
+static int ev_available(u32 mode) {
+    return mode-1<3 && !MEM32(0xc14098a0u) && MEM32(0xc15147c8u)-1u>=3 && strip_ok();
+}
+/* Dial and touch both use the camera's irregular property table. A fast
+ * swipe sets just the target, never a burst of intermediate dial steps. */
+static void ev_set(int i) {
     u32 mode=MEM32(0xc09c3038u);
-    if(mode-1>=3 || MEM32(0xc14098a0u)) return;
-    int i=ev_index();
-    if(i<0) return;
-    i+=delta==1?-1:1;
-    if((u32)i>=31) return;
+    if((u32)i>=31 || !ev_available(mode)) return;
     u32 value=MEM32(0x619d54u+4*i);
+    if(get_prop(0x12)==value) return;
     ((void (*)(u32,u32))0x15a7e0u)(0x12,value);
     if(get_prop(0x12)!=value) return;
     MEM32(0xc09b7ef4u)=i;
@@ -743,13 +762,73 @@ static void ev_step(u32 delta) {
     ev_mode=mode;ev_dirty=1;revision++;
     ev_tick();
 }
-enum { EV_COMPENSATION=32, EV_SHIFT=26 };
-static void ev_text(u32 meter) {
-    int i=meter==EV_COMPENSATION?ev_index():(int)meter-1;
-    if(i<0) {bottom_text(376,"--",455);return;}
-    int n=i<15?15-i:i-15;
-    char s[]={i<15?'-':'+','0'+n/3,'.',"037"[n%3],0};
-    bottom_text(376,n?s:s+1,455);
+static void ev_step(u32 delta) {
+    int i=ev_index();
+    if(i>=0) ev_set(i+(delta==1?-1:1));
+}
+
+static u32 ev_begin(void) {
+    u32 mode=MEM32(0xc09c3038u),fingers=MEM8(0xc1469c5au);
+    if(!ev_available(mode) || fingers>1) return CONSUMED;
+    int origin=ev_index();
+    if(origin<0) return CONSUMED;
+    ev_touch.serial=(ev_touch.serial+2)|1u;
+    ev_touch.queued=0;
+    ev_touch.started=now_ms();
+    ev_touch.xy=press_x|((u32)press_y<<16);
+    ev_touch.mode=mode;ev_touch.origin=origin;ev_touch.panel=fingers==1;
+    return EV;
+}
+
+static void ev_move(u32 id,int x,int y) {
+    int up=id==0x400d1,sliding=dial_selected==EV;
+    u32 n=MEM8(0xc1469c5au),mode=MEM32(0xc09c3038u);
+    if(id>=0x400da || id==0x400d6 || id==0x400d7 || n>1 || drawer ||
+       mode!=ev_touch.mode || !hud_visible() || !ev_available(mode) ||
+       now_ms()-ev_touch.started>=EV_TIMEOUT) goto cancel;
+    if(id==0x400d2 || id==0x400d5) return;
+
+    /* A slow swipe's UP can contain its midpoint. A quick flick can also
+     * repeat DOWN on release. Prefer the panel's last single-finger sample. */
+    if(ev_touch.panel && !n && up && MEM16(0xc1469c58u)==1 &&
+       MEM16(0xc1469c5eu)<720 && MEM16(0xc1469c60u)<480) {
+        x=MEM16(0xc1469c5eu);y=MEM16(0xc1469c60u);
+    } else if(up && sliding) {
+        hud_down=0;return;
+    } else if(ev_touch.panel && n==1 && !up) {
+        x=MEM16(0xc1469c4eu);y=MEM16(0xc1469c50u);
+    }
+    if((u32)x<720 && (u32)y<480 && (x || y)) {
+        ev_touch.xy=x|((u32)y<<16);
+        int dx=x-press_x,dy=y-press_y;
+        int w=dx<0?-dx:dx,h=dy<0?-dy:dy;
+        if(h>64 || (!sliding && h>=EV_STEP_PX && h>=w)) goto cancel;
+        if(sliding || w>=EV_STEP_PX) {
+            int i=ev_touch.origin+dx/EV_STEP_PX;
+            dial_selected=EV;
+            ev_set(i<0?0:i>30?30:i);
+        }
+    }
+    if(up) {hud_down=0;dial_selected=EV;}
+    return;
+cancel:
+    hud_down=up?0:CONSUMED;dial_selected=0;
+}
+
+/* Slow motion need not emit DRAG at all. Coalesce into one GUI job and
+ * sample there so a delayed callback cannot apply an old finger position. */
+static void ev_sample(u32 *arg) {
+    if(*arg!=ev_touch.queued) return;
+    ev_touch.queued=0;
+    if(hud_down==EV && *arg==ev_touch.serial) ev_move(0x400d3,-1,-1);
+}
+static void ev_touch_poll(void) {
+    if(hud_down!=EV || ev_touch.queued) return;
+    u32 ticket=ev_touch.serial,n=MEM8(0xc1469c5au);
+    if(now_ms()-ev_touch.started<EV_TIMEOUT && n<=1 &&
+       (!ev_touch.panel || !n || ev_touch.xy==(MEM16(0xc1469c4eu)|((u32)MEM16(0xc1469c50u)<<16)))) return;
+    ev_touch.queued=ticket;
+    if(((s32 (*)(void (*)(u32 *),u32 *,u32))0x254e8u)(ev_sample,&ticket,4)) ev_touch.queued=0;
 }
 #ifdef LENSLESS_FOCUS
 /* 131228 clears the lens-present byte. 15B52C then masks both AF modes
@@ -779,6 +858,38 @@ static void apply_setting(u32 prop,u32 value) {
     SELECT(prop,value,0);
     if(prop==11 && get_prop(13)) SELECT(13,0,0);
     revision++;
+}
+/* 0x18 is a non-linear index. Zero delta restores AWB without losing the K slot. */
+static void wb_step(u32 delta) {
+    u32 mode=get_prop(6),i=get_prop(0x18);
+    if(!strip_ok() || MEM32(0xc14098a0u) || MEM32(0xc15147c8u)-1<3) return;
+    if(!delta) {
+        if(mode && can_change(6,0)) {SELECT(6,0,0);revision++;}
+        return;
+    }
+    if(mode>5 || i>54) return;
+    if(mode!=5) {
+        if(!can_change(6,5)) return;
+        if(!i)i=36; /* Factory slot zero is 2000 K; start from daylight. */
+        SELECT(6,5,0);
+        if(get_prop(6)!=5)return;
+        revision++;
+    }
+    if(i-delta<=54)i-=delta;
+    if(i!=get_prop(0x18) && can_change(0x18,i)) {SELECT(0x18,i,0);revision++;}
+}
+static void wb_label(void) {
+    static const char *const names[]={"AWB","SUN","SHADE","CLOUD","BULB"};
+    u32 mode=get_prop(6),i=get_prop(0x18);
+    const char *name=mode<5?names[mode]:"--";
+    char k[7];
+    if(mode==5 && i<55) {
+        const char *s=((const char *const *)0x61ae24u)[i];
+        unsigned n=0;
+        while(n<5 && s[n]>='0' && s[n]<='9'){k[n]=s[n];n++;}
+        k[n++]='K';k[n]=0;name=k;
+    }
+    hud_center(cells[WB].left,BOTTOM_TEXT,name,cells[WB].right,0);
 }
 static u32 focus_mode(void) {return get_prop(11)==1?2:get_prop(9);}
 static void focus_step(u32 delta) {
@@ -826,6 +937,10 @@ static void photo_step(u32 f,u32 delta) {
     for(u32 j=1;j<n;j++) {
         k=delta==1?(k+1==n?0:k+1):(k?k-1:n-1);
         u32 next=v[2+k];
+#if LUT_TNCS == 59
+        /* A card may still open in format 4. Permit leaving it in either direction. */
+        if(f==VIDEO && next==4)continue;
+#endif
         if(can_change(prop,next)) {
             if(f==10) {pending_video=next+1;revision++;action_tick();}
             else apply_setting(prop,next);
@@ -957,6 +1072,16 @@ int lut_input(const u32 *msg,int x,int y) {
         dev_log_str(" state=");dev_log_u32(sp_state);dev_log_end(0);
     }
     if(id==0x3a) {pending_until=0;revision++;}
+    /* Keep Q's hold/release paired with its press, even if S1 deselects WB. */
+    if(id-0x10054u<3u) {
+        if(wb_circle) {
+            if(id==0x10055) wb_circle=0;
+            return 1;
+        }
+        if(id==0x10054 && dial_selected==WB && !drawer && hud_visible() && strip_ok()) {
+            wb_circle=1;wb_step(0);return 1;
+        }
+    }
     if (id==0x200C0 || (id>>8)==0x100) {
         pending_mix=0;
         if(id==0x200C0 || id==0x10032) pending_video=0;
@@ -966,6 +1091,10 @@ int lut_input(const u32 *msg,int x,int y) {
     }
     if (id!=0x200C1 && id-0x400D0u>11u) return 0;
     u32 down=hud_down;
+    if(EV_DRAG && down==EV && id!=0x400D0) {
+        if(id!=0x200C1) ev_move(id,x,y);
+        return 1;
+    }
     if(id>=0x400D1) {
         if(!down) return 0;
         /* The panel calls even an 11 px slip a flick, and reports a double
@@ -988,6 +1117,12 @@ int lut_input(const u32 *msg,int x,int y) {
 #if LUT_TNCS == 59
             else if(down==ASSIST) {assist_toggle();dial_selected=ASSIST;}
 #endif
+            else if(down==WB) {
+                if(strip_ok()) {
+                    if(dial_selected==WB)wb_step(0);
+                    dial_selected=WB;
+                }
+            }
             else if(down==FILM?strip_ok():down>=RATIO || (mode-1<4 &&
                     ((0x0fu & (0xF7CAu>>((down-2)*4))) & (1u<<(mode-1))))) dial_selected=down;
             return 1;
@@ -1012,9 +1147,10 @@ int lut_input(const u32 *msg,int x,int y) {
         if(id==0x400D0) {
             if(side) {hud_down=side;return 1;}
             if(drawer) {drawer=dial_selected=0;hud_down=CONSUMED;return 1;}
-            dial_selected=0;
-            press_x=x;press_y=y;
-            hud_down=field(x,y);
+            hud_down=0;press_x=x;press_y=y;
+            u32 hit=field(x,y);
+            if(hit!=WB || dial_selected!=WB)dial_selected=0;
+            hud_down=EV_DRAG && hit==EV?ev_begin():hit;
             return hud_down!=0;
         }
         /* A small slip off a tab must not activate a different control. */
@@ -1066,7 +1202,8 @@ int lut_input(const u32 *msg,int x,int y) {
                 else if(f==QUICK_DIAL && drawer==3) quick_step(delta);
 #endif
                 else if(f==GRADE_DIAL && drawer==2) adjust_mix(-(int)delta);
-                else if(f==4) ev_step(delta);
+                else if(f==WB) wb_step(delta);
+                else if(f==EV) ev_step(delta);
                 else if(f==11) focus_step(delta);
                 else if(f>=6 && f<=10) photo_step(f,delta);
                 else if(f==5) {
@@ -1087,7 +1224,62 @@ static void number(int x,u32 v,int end,int auto_iso) {
     char s[12];char *p=s+11;*p=0;
     do { *--p='0'+v%10;v/=10; } while(v);
     if(auto_iso) *--p='A';
-    bottom_text(x,p,end);
+    hud_center(x,BOTTOM_TEXT,p,end,0);
+}
+static void ev_track(volatile u8 *p,int i) {
+    int step=i-15,n=step<0?-step:step,x=310+3*i;
+    char value[]={step<0?'-':'+','0'+n/3,'.',"037"[n%3],0};
+    rect(p,302,428,106,48,0x16);
+    hud_center(302,429,step?value:"0.0",408,0);
+    rect(p,310,464,91,2,0xc6);
+    for(int j=310;j<=400;j+=9) rect(p,j,461,1,8,0xc6);
+    rect(p,354,458,3,14,0xdb);
+    if(n) rect(p,step<0?x:355,463,n*3,4,0xe3);
+    rect(p,x-3,457,7,16,0xe3);
+}
+static void ev_readout(volatile u8 *p,u32 meter,int enabled,int selected) {
+    int i=meter>=EV_COMPENSATION?ev_index():(int)meter-1;
+    if((u32)i>30) {hud_center(300,BOTTOM_TEXT,"--",410,0);return;}
+    if(EV_DRAG && meter==EV_SLIDING) {ev_track(p,i);return;}
+    if(EV_DRAG && enabled && !selected) {
+        /* Leave the preview and aspect mask visible inside the touch frame. */
+        for(int k=0;k<2;k++) {
+            u8 ink=k?0xc6:0x16;
+            rect(p,300+k,426+k,110-2*k,1,ink);rect(p,300+k,477-k,110-2*k,1,ink);
+            rect(p,300+k,426+k,1,52-2*k,ink);rect(p,409-k,426+k,1,52-2*k,ink);
+        }
+    }
+    if(i==15) {
+        if(EV_DRAG && enabled) {
+            rect(p,309,435,93,3,0x16);rect(p,310,436,91,1,0xc6);
+            rect(p,351,430,9,12,0x16);rect(p,352,431,7,10,0xdb);
+        }
+        rect(p,331,445,28,28,0x16);
+        rect(p,333,447,24,24,0xdb);
+        for(int j=0;j<22;j++)rect(p,334,448+j,22-j,1,0x16);
+        rect(p,336,454,10,2,0xdb);rect(p,340,450,2,10,0xdb);
+        rect(p,344,463,10,2,0x16);
+        bottom_text(365,"0",410);
+        return;
+    }
+    /* Mirror the zero post and the thirds. Three bars per dot (1 EV). */
+    int neg=i<15,zero=neg?400:310,step=neg?-6:6,n=neg?15-i:i-15;
+    hud_text(zero-5,426,"0",410,1);
+    hud_text(neg?304:382,426,neg?"-5":"+5",410,1);
+    for(int j=1;j<=5;j++) {
+        int x=zero+j*3*step;
+        rect(p,x-3,449,7,7,0x16);rect(p,x-2,450,5,5,0xdb);
+    }
+    for(int j=0;j<=n;j++) {
+        int x=zero+j*step,y=j?456:449;
+        rect(p,x-3,y,6,474-y,0x16);rect(p,x-2,y+1,4,472-y,0xdb);
+    }
+}
+static void iso_icon(volatile u8 *p) {
+    static const u8 iso[]={31,4,4,4,4,4,31, 15,16,16,14,1,1,30, 14,17,17,17,17,17,14};
+    rect(p,446,430,44,15,0x16);rect(p,447,431,42,13,0xdb);
+    for(int c=0;c<3;c++) for(int y=0;y<7;y++) for(int x=0;x<5;x++)
+        if(iso[c*7+y]&(16>>x))rect(p,451+c*12+x*2,434+y,2,1,0x16);
 }
 static void top_text(u32 f,int y,const char *s) {
     hud_center(cells[f].left,y,s,cells[f].right,1);
@@ -1096,42 +1288,41 @@ static void highlight(volatile u8 *p,u32 f) {
     const struct cell *c=cells+f;
     int x=c->left+1,w=c->right-c->left-2,y=6,h=48;
     if(c->top==TOUCH_TOP) {x--;w+=2;y=BOTTOM_TEXT-9;h=40;}
+    if(f==ISO || f==EV) {y=426;h=52;}
     if(f==RATIO || f==SIZE || f==VIDEO) {y=c->top;h=f==VIDEO?60:30;}
     rect(p,x,y,w,h,0xea);
     rect(p,x+2,y+2,w-4,h-4,f==FILM?0x16:0x18);
 }
-#if LUT_TNCS == 59
-static void assist_icon(volatile u8 *p,int cx,int on) {
-    /* Half-width of the globe at each scanline, tapering into the cap. */
-    static const u8 radius[]={4,7,9,10,11,12,12,13,13,13,13,13,13,13,12,12,11,10,9,8,7,7,7};
-    u8 ink=on?0xe3:0xdb;
-    rect(p,cx-21,9,42,42,0x16);
-    for(unsigned j=0;j<sizeof(radius);j++) {
-        int r=radius[j];
-        if(on || j<3) rect(p,cx-r,14+j,2*r,1,ink);
-        else {
-            rect(p,cx-r,14+j,3,1,ink);
-            rect(p,cx+r-3,14+j,3,1,ink);
-        }
+#include "hud_icons.h"
+/* Each 31px glyph has a clear border. Dilate the ink by one pixel for
+ * contrast against bright subjects, leaving the rest of the HUD clear. */
+static void hud_icon(volatile u8 *p,int cx,int cy,u32 icon) {
+    const u8 *rows=hud_icons[icon];
+    p+=(cy-15)*720+cx-15;
+    u32 prev=0,bits=0;
+    for(int y=0;y<31;y++,p+=720) {
+        u32 next=hud_rows[rows[y]],mask=prev|bits|next;
+        mask|=(mask<<1)|(mask>>1);
+        for(int x=0;mask;x++,mask>>=1)
+            if(mask&1) p[x]=(bits>>x)&1?0xdb:0x16;
+        prev=bits;bits=next;
     }
-    rect(p,cx-7,38,14,3,ink);
-    rect(p,cx-5,43,10,3,ink);
-    if(!on) for(int j=0;j<32;j++) rect(p,cx-17+j,13+j,3,2,0xde);
 }
-#endif
 static void bars(volatile u8 *p,u32 state) {
     u32 active=(state>>3)&15,meter_ev=state>>EV_SHIFT;
     /* Packed into the retired film animation by build_lut_page.py. */
     const struct labels {char names[9][12],video[12][7],ratio[4][5],sizes[8][4];} *text=(const struct labels *)0x15fa918u;
     const char (*names)[12]=text->names,(*video)[7]=text->video,(*ratio)[5]=text->ratio,(*sizes)[4]=text->sizes;
     u32 i=lut_index(),mode=MEM32(0xC09C3038u),v=get_prop(0x66),fmt=get_prop(8),iso=get_prop(5);
+    if(active==VIDEO && pending_video) v=pending_video-1;
     osd_fill_rows(p,720,60,0x18);
     /* v149 also dirties the area above the text when leaving review. */
     osd_fill_rows(p+400*720,720,80,0x18);
 #if LUT_TNCS == 59
     ratio_mask(p);
 #endif
-    if(active && active<sizeof(cells)/sizeof(*cells) && active!=PEAK_HIT) highlight(p,active);
+    int selected=active && active<sizeof(cells)/sizeof(*cells) && active!=PEAK_HIT && active!=QUICK_DIAL;
+    if(selected)highlight(p,active);
     rect(p,7,5,64,50,0xde);
     char letter[]={"APASMPSC"[mode&7],0};
     if(mode) hud_center(7,5,letter,71,2);
@@ -1143,18 +1334,10 @@ static void bars(volatile u8 *p,u32 state) {
     }
     u32 flash=get_prop(14);
     int cx=(cells[FLASH].left+cells[FLASH].right)/2;
-    rect(p,cx-21,9,42,42,0x16);
-    for(int j=0;j<15;j++) {
-        rect(p,cx+1-j,14+j,8,1,0xdb);
-        rect(p,cx+3-j,29+j,8,1,0xdb);
-    }
-    rect(p,cx-12,28,24,3,0xdb);
-    if(!flash || flash==3) hud_text(cx+4,26,flash?"S":"A",cx+21,1);
-    if(flash==2) for(int j=0;j<32;j++) rect(p,cx-17+j,13+j,3,2,0xde);
+    hud_icon(p,cx,30,ICON_FLASH+(flash<4?flash:1));
 #if LUT_TNCS == 59
-    assist_icon(p,(cells[ASSIST].left+cells[ASSIST].right)/2,state&1);
+    hud_icon(p,(cells[ASSIST].left+cells[ASSIST].right)/2,30,ICON_LAMP+(state&1));
 #endif
-    if(active==VIDEO && pending_video) v=pending_video-1;
     top_text(VIDEO,2,"MP4");top_text(VIDEO,32,v<12?video[v]:"-");
 #if LUT_TNCS == 59
     u32 aspect=ratio_active();
@@ -1169,36 +1352,38 @@ static void bars(volatile u8 *p,u32 state) {
     top_text(FORMAT,17,fmt==1?"RAW":fmt==2?"R+J":"JPG");
     u32 focus=focus_mode();
     top_text(FOCUS,17,focus==2?"MF":focus==1?"AFC":"AFS");
-    rect(p,cells[PEAK_HIT].left+3,9,72,42,sp_on?0xed:0x86);
-    rect(p,cells[PEAK_HIT].left+5,11,68,38,0x16);
     top_text(PEAK_HIT,17,"PEAK");
-    rect(p,652,16,56,28,0x16);rect(p,707,23,6,14,0x16);
-    rect(p,653,17,54,26,0xdb);rect(p,707,24,5,12,0xdb);rect(p,655,19,50,22,0x18);
+    if(state&128u) {
+        rect(p,591,42,44,5,0x16);
+        rect(p,592,43,42,3,0xed);
+    }
+    rect(p,657,16,56,28,0x16);rect(p,652,23,6,14,0x16);
+    rect(p,658,17,54,26,0xdb);rect(p,653,24,5,12,0xdb);rect(p,660,19,50,22,0x18);
     u32 bat=MEM32(0xC14010C4u);
-    for(u32 j=0;j<4 && j*25<bat;j++) rect(p,658+12*j,22,9,16,bat<=25?0xde:0xdb);
+    for(u32 j=0;j<4 && j*25<bat;j++) rect(p,698-12*j,22,9,16,bat<=25?0xde:0xdb);
     u32 meter=get_prop(16);
-    bottom_text(13,meter==0?"[.]":meter==1?"( )":"(O)",66);
-    bottom_text(82,"F",100);
-    bottom_text(100,MEM8(0xC1424A2Cu)?(char *)0xC1424A2Cu:"-.-",195);
-    bottom_text(205,MEM8(0xC142496Cu)?(char *)0xC142496Cu:"--",328);
-    bottom_text(332,"EV",374);
-    ev_text(meter_ev);
-    bottom_text(467,"ISO",520);
+    hud_icon(p,30,459,ICON_METER+(meter<3?meter:1));
+    bottom_text(76,"F",94);
+    bottom_text(94,MEM8(0xC1424A2Cu)?(char *)0xC1424A2Cu:"-.-",170);
+    hud_center(170,BOTTOM_TEXT,MEM8(0xC142496Cu)?(char *)0xC142496Cu:"--",300,0);
+    ev_readout(p,meter_ev,mode-1<3 && !ROLL(),active==EV);
+    iso_icon(p);
     u32 reading=iso && iso<=9?100u<<(iso-1):HUD_AUTO_ISO;
 #if LUT_TNCS == 59
     /* Compare the exact reading we paint, even if AE changes mid-draw. */
     painted_auto_iso=iso?~0u:reading;
 #endif
-    number(iso?522:517,reading,621,iso==0);
+    number(cells[ISO].left,reading,cells[ISO].right,iso==0);
+    wb_label();
     u32 left=MEM32(0xC1424AFCu);
     if(MEM8(0xC09B7EEAu) && left<=999999u)
-        number(708-16*(1+(left>=10)+(left>=100)+(left>=1000)),left>9999?9999:left,719,0);
+        number(636,left>9999?9999:left,719,0);
     else bottom_text(675,"--",718);
 #if LUT_TNCS == 59
     /* Tint only the selected glyphs, preserving outlines and warning marks. */
-    if(active && active<sizeof(cells)/sizeof(*cells) && active!=PEAK_HIT) {
+    if(selected) {
         const struct cell *c=cells+active;
-        int y=c->top==TOUCH_TOP?BOTTOM_TEXT-9:c->top;
+        int y=c->top==TOUCH_TOP?426:c->top;
         int end=c->top==TOUCH_TOP?478:active==RATIO?30:60;
         for(;y<end;y++) {
             volatile u8 *row=p+720*y;
@@ -1213,7 +1398,8 @@ static u32 hud_state(void) {
     if(!hud_visible()) return 0;
     /* A newly entered M with no measurement must not keep the previous
      * P/A/S compensation number on screen. Snapshot source and value. */
-    u32 meter=MEM32(0xc09c3038u)==4?manual_meter:EV_COMPENSATION;
+    u32 meter=MEM32(0xc09c3038u)==4?manual_meter:
+        EV_DRAG && hud_down==EV && dial_selected==EV?EV_SLIDING:EV_COMPENSATION;
 #if LUT_TNCS == 59
     u32 icon=assist_on;
 #else
@@ -1304,24 +1490,15 @@ static void side_tab(volatile u8 *p,int edge,int cy,int icon,int open) {
         rect(p,edge-w,top+i,w,1,TAB_BG);
         rect(p,edge-w,top+TAB_H-1-i,w,1,TAB_BG);
     }
-    if(icon==TAB_PALETTE) {
-        int y=cy-12;
-        for(int j=-13;j<=13;j++) for(int i=-13;i<=13;i++)
-            if(i*i+j*j<=176 && (i+8)*(i+8)+(j-9)*(j-9)>28)
-                p[(y+j)*720+cx+i]=0xdb;
-        for(int i=-1;i<=1;i++) rect(p,cx+7*i-2,y-(i?4:9),4,4,TAB_BG);
-        for(int i=0;i<18;i++) rect(p,cx-7+i,y+10-i,3,3,TAB_BG);
-    }
-    if(icon==TAB_WRENCH) {
-        /* Diagonal handle, ring end and open jaw, on the palette's baseline. */
-        for(int j=-13;j<=13;j++) for(int i=-13;i<=13;i++) {
-            int ring=(i+8)*(i+8)+(j-8)*(j-8),jaw=(i-6)*(i-6)+(j+6)*(j+6);
-            int shaft=(u32)(i+j+4)<=8 && (u32)(i-j+16)<=28;
-            if((shaft || ring<=25 || jaw<=52) && ring>4 &&
-               !(i-j>=11 && (u32)(i+j+5)<=10)) p[(cy-12+j)*720+cx+i]=0xdb;
+    if(icon) {
+        const u8 *rows=hud_icons[ICON_TAB+icon-1];
+        volatile u8 *dst=p+(cy-26)*720+cx-15;
+        for(int y=0;y<29;y++,dst+=720) {
+            for(u32 mask=hud_rows[rows[y]];mask;mask&=mask-1)
+                dst[31-__builtin_clz(mask&-mask)]=0xdb;
         }
+        cy+=17;
     }
-    if(icon)cy+=17;
     int h=icon?10:12;
     for(int i=-h;i<=h;i++) {
         int dx=h/2-(i<0?-i:i);

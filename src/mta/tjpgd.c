@@ -1004,12 +1004,14 @@ JRESULT jd_prepare (
 
 		switch (marker & 0xFF) {
 		case 0xC0:	/* SOF0 (baseline JPEG) */
+			if (len < 6) return JDR_FMT1;
 			if (len > JD_SZBUF) return JDR_MEM2;
 			if (jd->infunc(jd, seg, len) != len) return JDR_INP;	/* Load segment data */
 
 			jd->width = LDB_WORD(&seg[3]);		/* Image width in unit of pixel */
 			jd->height = LDB_WORD(&seg[1]);		/* Image height in unit of pixel */
 			jd->ncomp = seg[5];					/* Number of color components */
+			if (seg[0] != 8 || len != 6u + 3u * jd->ncomp) return JDR_FMT1;
 			if (jd->ncomp != 3 && jd->ncomp != 1) return JDR_FMT3;	/* Err: Supports only Grayscale and Y/Cb/Cr */
 
 			/* Check each image component */
@@ -1029,7 +1031,7 @@ JRESULT jd_prepare (
 			break;
 
 		case 0xDD:	/* DRI - Define Restart Interval */
-			if (len > JD_SZBUF) return JDR_MEM2;
+			if (len != 2) return JDR_FMT1;
 			if (jd->infunc(jd, seg, len) != len) return JDR_INP;	/* Load segment data */
 
 			jd->nrst = LDB_WORD(seg);	/* Get restart interval (MCUs) */
@@ -1052,6 +1054,7 @@ JRESULT jd_prepare (
 			break;
 
 		case 0xDA:	/* SOS - Start of Scan */
+			if (len != 4u + 2u * jd->ncomp) return JDR_FMT1;
 			if (len > JD_SZBUF) return JDR_MEM2;
 			if (jd->infunc(jd, seg, len) != len) return JDR_INP;	/* Load segment data */
 

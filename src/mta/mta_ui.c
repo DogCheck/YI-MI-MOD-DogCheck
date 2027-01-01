@@ -58,8 +58,6 @@ _Static_assert(sizeof(mta_tls_conn) <= 0x1C00u, "mta_tls_conn exceeds 7KB slot")
 #define MTA_TLS_DL    ((mta_tls_conn *)(MTA_RAM + 0xA000u))
 #endif
 
-#define FW_VER_MEM    0x00834674u
-#define BATTERY_MEM   MEM32(0xC14010C4)
 #define DCIM_FOLDER   ((volatile const char *)0xC14038D4u)
 
 typedef void (*fn_dcf_scan_t)(u32);
@@ -79,7 +77,6 @@ extern s32 whole_file(char *path, const void *data, u32 n);
 struct mta_status mta_st;
 
 static mta_ble_dev g_devs[MTA_BLE_MAX_DEVS];
-static mta_raw_ev g_raw_evs[MTA_RAW_EV_MAX];
 static mta_file_item g_files[10];
 static mta_device_info g_peer_info;
 static mta_rng_ctx g_rng;
@@ -89,6 +86,9 @@ static char g_target_path[64];
 #ifdef SHARE_END
 static volatile uint8_t g_batch_count, g_pending_scan, g_full_scan;
 _Static_assert(SHARE_LIMIT==sizeof(g_files)/sizeof(*g_files),"batch file count");
+_Static_assert(sizeof(mta_file_item)==60,"update ARM file table layout in build metadata");
+_Static_assert(SHARE_LIMIT<=10 && sizeof(g_files[0].path)==sizeof(share_path) &&
+               sizeof(share_path)>=6+8+1+12+1 && sizeof(g_files[0].name)>=2+12+1,"DCF path bounds");
 #endif
 
 void mta_set_target_file(const char *path) {
@@ -196,55 +196,14 @@ static void mta_log_flush_sync(void) {
 }
 static void log_env_header(const char *title) {
     mta_log_wrap_if_needed();
-    char mac[18];
-    m1_wifi_get_mac_str(mac);
-    log_raw("=== "); log_raw(title); log_raw(" ==="); log_nl();
-    log_raw("FW="); log_raw((const char *)FW_VER_MEM);
-    log_raw(" BAT="); log_dec(BATTERY_MEM);
-    log_raw(" MAC="); log_raw(mac);
-    log_raw(" WIFI_ST="); log_dec((uint32_t)m1_wifi_state());
-    log_raw(" T="); log_dec(now_ms());
-    log_nl();
+    mta_log(title);
 }
-static void log_mac6(const uint8_t m[6]) {
-    for (int i = 0; i < 6; i++) {
-        log_hex(m[i], 2);
-        if (i < 5) log_ch(':');
-    }
-}
+/* Keep diagnostics about the scan, not a copy of nearby devices' data. */
 static void log_scan_report(int n, const mta_scan_diag *d) {
-    log_raw("BLE DIAG: bt_inited="); log_dec(d->bt_inited);
-    log_raw(" cmd_pend="); log_dec(d->cmd_pend_pre);
-    log_raw(" r0(dis)="); log_sdec(d->r0_dis);
-    log_raw(" r1(0x200B)="); log_sdec(d->r1_param);
-    log_raw(" st1=0x"); log_hex(d->st1_param, 2);
-    log_raw(" r2(0x200C)="); log_sdec(d->r2_en);
-    log_raw(" st2=0x"); log_hex(d->st2_en, 2);
-    log_raw(" cb_total="); log_dec(d->cb_total);
-    log_raw(" raw_saved="); log_sdec(d->raw_saved);
+    log_raw("BLE callbacks="); log_dec(d->cb_total);
     log_raw(" devs="); log_sdec(n);
+    log_raw(" mta="); log_dec(mta_st.mta_count);
     log_nl();
-
-    for (int i = 0; i < d->raw_saved && n==0; i++) {
-        log_raw("  EV#"); log_dec(g_raw_evs[i].seq);
-        log_raw(" type=0x"); log_hex(g_raw_evs[i].etype, 8);
-        log_raw(" hex=");
-        for (int b = 0; b < 76; b++) log_hex(g_raw_evs[i].bytes[b], 2);
-        log_nl();
-    }
-    for (int i = 0; i < n; i++) {
-        log_raw("  DEV#"); log_dec((uint32_t)i);
-        log_raw(" "); log_mac6(g_devs[i].addr);
-        log_raw(" t="); log_dec(g_devs[i].addr_type);
-        log_raw(" adv="); log_dec(g_devs[i].adv_type);
-        log_raw(" rssi="); log_sdec(g_devs[i].rssi);
-        log_raw(" mta=v"); log_dec(g_devs[i].mta_ver);
-        if (g_devs[i].sender_id[0]) {
-            log_raw(" id="); log_raw(g_devs[i].sender_id);
-        }
-        log_raw(" name=\""); log_raw(g_devs[i].name); log_raw("\"");
-        log_nl();
-    }
 }
 
 /* ----------------------------------------------------------- Real /DCIM/ scanner */
@@ -271,25 +230,30 @@ static u32 prepare_file(int index) {
     for (const char *p = bn; *p; p++)
         if (*p == '\\' || *p == '/') bn = p + 1;
     size_t len = mta_strlen(bn);
-    if (!sz || len < 4 || len + 3 > sizeof(fi->name)) return 0;
+    if (!sz || sz>0xfffff800u || len < 4 || len + 3 > sizeof(fi->name)) return 0;
     fi->name[0] = (char)('0' + index);
     fi->name[1] = '/';
     mta_memcpy(fi->name + 2, bn, len + 1);
     const char *ext = bn + len - 3;
     int video = (ext[0] == 'M' || ext[0] == 'm') && (ext[1] == 'P' || ext[1] == 'p') && ext[2] == '4';
+#ifdef SHARE_END
+    fi->mime = video ? "video/mp4" : "image/jpeg";
+#else
     mta_strcopy(fi->mime, video ? "video/mp4" : "image/jpeg", sizeof(fi->mime));
+#endif
     fi->size = sz;
     return sz;
 }
 
 static int scan_latest_dcim_files(int max_files) {
-    if (max_files > 10) max_files = 10;
+    if (max_files > (int)(sizeof(g_files)/sizeof(*g_files))) max_files = sizeof(g_files)/sizeof(*g_files);
     mta_st.file_count = 0;
     mta_st.total_bytes = 0;
 #ifdef SHARE_END
     if (g_batch_count) {
         unsigned count=g_batch_count;
         g_batch_count=0;
+        if (count>SHARE_LIMIT) return 0;
         u32 bytes=0;
         for (unsigned i=0;i<count;i++) {
             if (g_stop) return 0;
@@ -306,6 +270,10 @@ static int scan_latest_dcim_files(int max_files) {
     mta_memset(g_files, 0, sizeof(g_files));
 
     if (g_target_path[0] != 0) {
+        if (mta_strlen(g_target_path)>=sizeof(g_files[0].path)) {
+            g_target_path[0]=0;
+            return 0; /* Never truncate a path and send a different file. */
+        }
         mta_strcopy(g_files[0].path, g_target_path, sizeof(g_files[0].path));
         g_target_path[0] = 0;
         mta_st.total_bytes = prepare_file(0);
@@ -348,11 +316,8 @@ static int scan_latest_dcim_files(int max_files) {
 
         u32 sz = prepare_file(count);
         if (sz == 0) continue;
+        if (sz>0xfffff800u-total_bytes) return 0;
         total_bytes += sz;
-        log_raw("  FILE#"); log_dec((uint32_t)count);
-        log_raw(" path="); log_raw(fi->path);
-        log_raw(" size="); log_dec(sz);
-        log_nl();
         count++;
     }
 
@@ -460,7 +425,8 @@ static void m1_file_rd_close(void) {
 
 static int m1_file_rd(void *ctx, int idx, uint32_t off, uint8_t *buf, int len) {
     (void)ctx;
-    if (g_stop || idx < 0 || idx >= (int)mta_st.file_count) return -1;
+    if (g_stop || (unsigned)idx >= sizeof(g_files)/sizeof(*g_files) ||
+        idx >= (int)mta_st.file_count || len <= 0 || off >= g_files[idx].size) return -1;
     if (g_rd_open && (g_rd_idx != idx || g_rd_pos != off))
         m1_file_rd_close();
     if (!g_rd_open) {
@@ -479,6 +445,7 @@ static int m1_file_rd(void *ctx, int idx, uint32_t off, uint8_t *buf, int len) {
         g_rd_idx = idx;
         g_rd_pos = off;
     }
+    g_rd_fh[3] = 0;
     int got = file_read(g_rd_fh, buf, (u32)len) ? -1 : (int)g_rd_fh[3];
     if (got > len) got = -1;
     if (got > 0) {
@@ -508,7 +475,7 @@ static void seed_rng(void) {
 }
 
 int mta_get_dev_label(uint32_t idx, char *out, int cap) {
-    if (!out || cap < 8 || idx >= mta_st.dev_count || !g_devs[idx].is_mta)
+    if (!out || cap < 8 || idx >= MTA_BLE_MAX_DEVS || idx >= mta_st.dev_count || !g_devs[idx].is_mta)
         return 0;
     const mta_ble_dev *d = &g_devs[idx];
     const char *pfx = "MTA ";
@@ -523,7 +490,7 @@ int mta_get_dev_label(uint32_t idx, char *out, int cap) {
     while (*pfx && p + 1 < cap) out[p++] = *pfx++;
 
     int an = 0;
-    for (int i = 0; d->name[i] && an < 16 && p + 1 < cap; i++) {
+    for (size_t i = 0; i < sizeof(d->name) && d->name[i] && an < 16 && p + 1 < cap; i++) {
         uint8_t c = (uint8_t)d->name[i];
         if (c >= 0x20 && c <= 0x7E) {
             out[p++] = (char)c;
@@ -639,7 +606,7 @@ void mta_start_send_dev(uint32_t mode, uint32_t dev_idx) {
 #ifdef SHARE_END
 void mta_start_batch(uint32_t dev,const share_path *paths,unsigned count) {
     if (!count || count>SHARE_LIMIT || dev>=mta_st.dev_count || !g_devs[dev].is_mta ||
-        g_pending_scan || g_worker_busy || (mta_st.state>=1 && mta_st.state<=4)) return;
+        g_pending_scan || g_worker_busy || g_srv_fd || g_ws_fd || (mta_st.state>=1 && mta_st.state<=4)) return;
     g_target_path[0]=0;
     for (unsigned i=0;i<count;i++) {
         if (!paths[i][0] || paths[i][sizeof(share_path)-1]) return;
@@ -730,11 +697,8 @@ void mta_tick(uint32_t restarted) {
             return;
         }
         g_stop_wait_t0 = 0;
-        mta_log("Starting SoftAP");
         int ap_ok = m1_wifi_start_ap(MTA_AP_SSID, MTA_AP_PSK);
         if (ap_ok == 1) g_mta_owns_ap = 1;
-        log_raw("SoftAP start ret="); log_sdec(ap_ok);
-        log_raw(" wifi_st="); log_sdec(m1_wifi_state()); log_nl();
         if (ap_ok != 1) { finish_session(-5, "SoftAP unavailable"); return; }
         g_ap_wait_t0 = now_ms();
         g_last_wst = (uint32_t)(m1_wifi_state() + 1);
@@ -758,18 +722,15 @@ void mta_tick(uint32_t restarted) {
         if (g_worker_busy) return;
         if ((uint32_t)(wst + 1) != g_last_wst) {
             g_last_wst = (uint32_t)(wst + 1);
-            log_raw("["); log_dec(now_ms()); log_raw("] WIFI_ST -> "); log_sdec(wst); log_nl();
             if (wst >= 1) g_saw_ap_up = 1;
         }
         if (!wst || elapsed < AP_SETTLE_MS || !ap_ready()) return;
         if (!g_handshake_done && mta_st.mta_count > 0) {
-            mta_log("P2P ready; starting GATT");
             g_handshake_done = 1;
             post_job(3);
             return;
         }
         /* Listen before association so the phone's first SYN can queue. */
-        mta_log("Opening TCP/TLS 8443 early (SoftAP up)");
         g_srv_t0 = now_ms();
         mta_st.state = 4;
         post_job(4);
@@ -796,11 +757,7 @@ void mta_tick(uint32_t restarted) {
         }
         if (g_worker_busy) return;
         if (changed) {
-            log_raw("["); log_dec(now_ms()); log_raw("] WIFI_ST -> "); log_sdec(wst); log_nl();
-            if (wst == 2) {
-                mta_log("Phone joined SoftAP (WIFI_ST=2)!");
-                dev_log_line("MTA", "phone joined WIFI_ST=2", 1);
-            }
+            if (wst == 2) mta_log("Phone joined SoftAP");
             post_job(2);
             return;
         }
@@ -849,7 +806,7 @@ static int refresh_target(uint32_t idx) {
     mta_scan_diag diag;
     mta_ble_dev old;
     mta_memcpy(&old, &g_devs[idx], sizeof(old));
-    int n = m1_ble_scan(g_devs, MTA_BLE_MAX_DEVS, 2500, &g_stop, g_raw_evs, &diag, mta_log);
+    int n = m1_ble_scan(g_devs, MTA_BLE_MAX_DEVS, 2500, &g_stop, NULL, &diag, mta_log);
     mta_st.dev_count = n > 0 ? (uint32_t)n : 0;
     int match = -1;
     uint32_t count = 0;
@@ -885,7 +842,7 @@ void mta_step(void) {
             if (g_scan_only && !g_full_scan) scan_ms=0; /* adaptive discovery */
 #endif
             int n = m1_ble_scan(g_devs, MTA_BLE_MAX_DEVS, scan_ms, &g_stop,
-                                g_raw_evs, &diag, mta_log);
+                                NULL, &diag, mta_log);
             log_raw("BLE scan ms="); log_dec(now_ms()-started); log_nl();
             if (n < 0) {
                 mta_st.err = n;
@@ -905,11 +862,6 @@ void mta_step(void) {
                 mta_st.mta_count = mc;
                 log_scan_report(n, &diag);
             }
-        } else {
-            log_raw("Skipping BLE rescan; selected DEV#");
-            log_dec(g_dev_idx);
-            log_raw(" "); log_mac6(g_devs[g_dev_idx].addr);
-            log_nl();
         }
 
         if (g_scan_only || g_stop) {
@@ -925,8 +877,6 @@ void mta_step(void) {
                 mta_st.err = -2;
                 mta_st.state = 6;
             } else {
-                log_raw("Prepared files="); log_dec(mta_st.file_count);
-                log_raw(" bytes="); log_dec(mta_st.total_bytes); log_nl();
                 mta_st.state = 2; /* hand off to mta_tick() on GUI task to start SoftAP */
             }
         }
@@ -941,9 +891,7 @@ void mta_step(void) {
         }
         if (kind == 5 && m1_wifi_state() == 2) goto done;
         int rc = -12;
-        if (kind == 3) {
-            log_raw("P2P freq="); log_dec(m1_wifi_get_freq_mhz()); log_nl();
-        } else mta_log("Phone not joined; retry GATT");
+        if (kind == 5) mta_log("Phone not joined; retry GATT");
         mta_log_flush_sync();
         if (g_skip_ble_scan) {
             uint32_t i = g_dev_idx;
@@ -1037,9 +985,6 @@ void mta_step(void) {
             int alen = 16;
             mta_memset(&cli_sa, 0, sizeof(cli_sa));
             int cli = m1_accept(sfd, &cli_sa, &alen, &err);
-            log_raw("accept() = "); log_sdec(cli);
-            log_raw(" err="); log_sdec(err); log_nl();
-            mta_log_flush_sync();
             if ((unsigned)cli > MAX_RPC_FD || g_stop) {
                 if (cli >= 0) m1_closesocket(cli, &err);
                 mta_st.err = -6;
@@ -1053,8 +998,6 @@ void mta_step(void) {
         } else if (sr > 0 && m1_fd_isset(sfd, &rfds)) {
             int cli = sfd;
             g_pending_fd = 0;
-            mta_log("TLS first data");
-            mta_log_flush_sync();
             {
                 mta_tls_conn *tls = (g_ws_fd <= 0) ? MTA_TLS_WS : MTA_TLS_DL;
                 uint32_t t0 = now_ms();
@@ -1063,10 +1006,6 @@ void mta_step(void) {
                 log_raw("mta_tls_accept() = "); log_sdec(trc);
                 log_raw(" ms="); log_dec(tls_ms); log_nl();
                 mta_log_flush_sync();
-                dev_log_begin("MTA");
-                dev_log_str("tls_accept rc="); dev_log_s32(trc);
-                dev_log_str(" ms="); dev_log_u32(tls_ms);
-                dev_log_end(1);
                 if (trc == 0) {
                     char *hdr = buf->in;
                     int hlen = mta_http_read_headers(tls, hdr, sizeof(buf->in));

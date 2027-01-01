@@ -111,8 +111,24 @@ class SoftPeak(unittest.TestCase):
             self.put(self.reg(1), 480)
         elif addr == SYMS['get_prop']:
             value = self.props.get(self.reg(0), 0)
+        elif hasattr(self,'card') and addr in (SYMS['file_job'],0x254e8):
+            self.jobs.append((self.reg(0),self.word(self.reg(1))))
+        elif hasattr(self,'card') and addr in (SYMS['file_open'],SYMS['whole_file']):
+            opening=addr==SYMS['file_open']
+            path=bytes(u.mem_read(self.reg(int(opening)),16)).split(b'\0')[0]
+            if opening:
+                self.opened=self.card.get(path);value=int(self.opened is None)
+            elif not self.locked:
+                self.card[path]=bytes(u.mem_read(self.reg(1),self.reg(2)));value=1
         elif addr == SYMS['file_open']:
             value = 0xffffffff   # Optional M1LUT.BIN absent on an SP2-only card.
+        elif hasattr(self,'card') and addr == SYMS['file_size']:
+            value=len(self.opened)
+        elif hasattr(self,'card') and addr == SYMS['file_read']:
+            self.assertEqual(self.reg(2),len(self.opened));u.mem_write(self.reg(1),self.opened)
+            self.put(self.reg(0)+12,len(self.opened))
+        elif addr==0x1597ec:value=int(self.reg(0)!=0x26)
+        elif addr==0x15db34:self.props[self.reg(0)]=self.reg(1)
         elif addr == SYMS['osd_request']:
             self.requests.append((self.word(self.reg(0)), self.word(self.reg(0)+4)))
         elif addr == 0x15F8798:
@@ -231,7 +247,7 @@ class SoftPeak(unittest.TestCase):
         self.tap(407,96)
         self.assertEqual(self.val('ratio_choice'),0)
 
-    @unittest.skipUnless('settings_scroll' in SYMS,'V60 two-page settings')
+    @unittest.skipUnless('settings_scroll' in SYMS,'native settings')
     def test_settings_pages(self):
         sub,tab=0x416d5b40,0x416d6b24
         self.put(SYMS['g_orig_global_msg'],0)
@@ -244,30 +260,41 @@ class SoftPeak(unittest.TestCase):
             self.put(sub,self.reg(1));self.service(u,pc,size,data)
         self.u.hook_add(uc.UC_HOOK_CODE,switch,begin=0x15edac4,end=0x15edac4)
         self.call(SYMS['ext_osd_draw_cb'],15)
-        def track():return [self.u.mem_read(MENU+y*720+705,1)[0] for y in (120,240,360)]
-        self.assertEqual(track(),[0xc6,22,22])
+        def track():return [self.u.mem_read(MENU+y*720+705,1)[0] for y in (60,180,300,420)]
+        self.assertEqual(track(),[0xc6,22,22,22])
         def state():return self.word(sub),self.val('g_panel_open')
         for swipe in (True,False):
             self.tap(610,440,(610,90),0x400d6 if swipe else None)
             self.assertEqual(state(),(0x32,0))
             self.call(SYMS['ext_osd_draw_cb'],15)
-            self.assertEqual(track(),[22,22,0xc6])
+            self.assertEqual(track(),[22,0xc6,22,22])
             self.tap(610,30);self.tap(205,30)  # no previous/next header here
-            self.tap(622,445,(622,164),0x400d6)  # no third page or switch toggle
             self.tap(625,410,(625,414))  # don't toggle across rows
             self.assertEqual(state(),(0x32,0))
             self.assertEqual((self.val('preview_on'),self.val('assist_on')),(1,0))
+            self.tap(622,445,(622,164),0x400d6 if swipe else None)
+            self.assertEqual(state(),(0x30,0));self.call(SYMS['ext_osd_draw_cb'],15)
+            self.assertEqual(track(),[22,22,0xc6,22])
+            self.tap(622,445,(622,164),0x400d6 if swipe else None)
+            self.assertEqual(state(),(0x33,0));self.call(SYMS['ext_osd_draw_cb'],15)
+            self.assertEqual(track(),[22,22,22,0xc6])
+            self.tap(622,445,(622,164),0x400d6)
+            self.assertEqual(state(),(0x33,0))
+            self.tap(410,94,(410,375),0x400d7 if swipe else None)
+            self.assertEqual(state(),(0x30,0))
+            self.tap(410,94,(410,375),0x400d7 if swipe else None)
+            self.assertEqual(state(),(0x32,0))
             self.tap(410,94,(410,375),0x400d7 if swipe else None)
             self.assertEqual(state(),(0,0))
-        self.assertEqual(route,[(5,0x32),(5,0)]*2)
+        self.assertEqual(route,[(5,0x32),(5,0x30),(5,0x33),(5,0x30),(5,0x32),(5,0)]*2)
         self.put(0x416d6e5c,3)  # v149 owns a live drag; don't dispatch twice
         self.tap(610,440,(610,90),0x400d6)
         self.put(0x416d6e5c,0);self.put(tab,4)
         self.tap(610,440);self.tap(410,352,(410,95),0x400d6)
-        self.assertEqual(len(route),4)
+        self.assertEqual(len(route),12)
         self.put(tab,5)
         self.tap(400,150,(400,370),0x400d7)
-        self.assertEqual(route[4:],[(4,0)])
+        self.assertEqual(route[12:],[(4,0)])
 
     @unittest.skipUnless('settings_scroll' in SYMS,'V60 native scroll')
     def test_settings_native_drag(self):
@@ -280,16 +307,18 @@ class SoftPeak(unittest.TestCase):
         def pos():return self.word(tab),self.word(sub)
         def hit(y,x=412):return self.call(SYMS['settings_hit'],x|y<<16)
         self.assertEqual([hit(y) for y in (0,399,400,479)],[11,15,0,0])
-        for start,dir,dest in ((0,1,50),(50,2,0),(0,2,0)):
+        for start,dir,dest in ((0,1,50),(50,1,48),(48,1,51),(51,2,48),(48,2,50),(50,2,0),(0,2,0)):
             next_tab=4 if start==0 and dir==2 else 5
-            self.assertEqual(self.call(SYMS['settings_dirs']),2 if start else 3)
+            self.assertEqual(self.call(SYMS['settings_dirs']),2 if start==51 else 3)
             for commit in (0,1):
                 self.call(0x15f09f8,dir)
                 self.assertEqual((self.word(0x416d4548),self.word(0x416d454c)),(next_tab,dest))
                 self.assertEqual(pos(),(5,start))
                 self.call(0x15f17f8,commit)
                 self.assertEqual(pos(),(next_tab,dest) if commit else (5,start))
-            if dest:
+            if dest in (48,51):
+                self.assertEqual([hit(y) for y in (0,34,102,171,479)],[0]*5)
+            if dest==50:
                 self.assertEqual([hit(y) for y in (0,68,69,138,206,274,275,479)],[11,11,12,13,14,14,0,0])
                 self.assertEqual(hit(20,105),1)
         self.assertEqual(self.call(SYMS['settings_dirs']),3)
@@ -309,10 +338,295 @@ class SoftPeak(unittest.TestCase):
         self.assertEqual((self.word(0x416d6d38),self.word(0x416d6d40)),(60,70))
         self.put(0x416d4554,5);self.put(0x416d6b1c,5)
         self.put(0x15fe6c0,0xe12fff1e)  # report native effect number, no display task
-        for old,new,dir,effect in ((0,50,4,7),(50,0,8,8),(50,0x47,4,9),(0x47,50,8,10)):
+        for old,new,dir,effect in ((0,50,4,7),(50,48,4,7),(48,51,4,7),(51,48,8,8),
+                                   (48,50,8,8),(50,0,8,8),(50,0x47,4,9),(0x47,50,8,10)):
             self.put(0x416d4550,old);self.put(0x416d6b18,new);self.put(0x416d6b14,dir)
             self.assertEqual(self.call(SYMS['settings_transition'],dir),effect)
             self.assertEqual(self.word(0x416d6b14),1<<(effect-7))
+
+    @unittest.skipUnless('version_hit' in SYMS,'V61 firmware information')
+    def test_version_update_entry(self):
+        self.put(PAGE,0x1741000);self.put(0x1741000,0xb00)
+        for addr in (0x416d5b40,0x416d6b18,0x416d6bcc):self.put(addr,0x47)
+        self.put(0x416d6b1c,5)
+        desc=self.word(0x160f088+4*7)
+        self.assertEqual(self.word(desc+16),SYMS['version_hit'])
+        tap,key=self.word(desc+20),self.word(desc+24)
+        self.assertEqual((tap,key),(SYMS['version_tap'],0x15ec7c5))
+        def hit(x,y):return self.call(SYMS['settings_hit'],x|y<<16)
+        for x in (176,203,204,300,450,620,695):
+            button=22 if x>=204 else 0
+            self.assertEqual([hit(x,y) for y in (59,199,200,269,270,333,395,396,438)],
+                             [20,0,21,21,button,button,button,0,0])
+        self.assertEqual(hit(696,305),0)
+        for row,box in ((21,[176,200,520,70]),(22,[204,270,492,126])):
+            self.call(SYMS['settings_press'],row)
+            self.assertEqual([self.word(0x416d6d34+4*i) for i in range(4)],box)
+        # Run the menu renderer on the actual plane, isolating the native rows.
+        self.u.mem_write(0x15ea058,b'\x70\x47')
+        self.put(0x416d6acc,3);self.put(0x416d6ad0,MENU)
+        def render(sub):
+            self.u.mem_write(MENU,b'\x16'*N);self.put(0x1743000,sub)
+            self.call(SYMS['settings_menu_draw'],0x1743000,5,1)
+            return np.frombuffer(self.u.mem_read(MENU,N),np.uint8).reshape(480,720)
+        self.assertTrue((render(0x46)==0x16).all())
+        plane=render(0x47);button=plane[270:396,204:696]
+        self.assertEqual(np.count_nonzero(plane!=0x16),np.count_nonzero(button!=0x16))
+        self.assertEqual((button[0,0],button[0,246],button[63,0]),(0x16,0xe3,0xe3))
+        self.assertTrue(np.array_equal(button==0x16,(button==0x16)[::-1,::-1]))
+        # All four glyphs occupy one centered line, not two stacked words.
+        label=button[48:78,184:308]
+        self.assertEqual((button==0x14).sum(),(label==0x14).sum())
+        for glyph in np.hsplit(label,4):self.assertGreater((glyph==0x14).sum(),40)
+        self.assertEqual(self.call(SYMS['settings_press'],22),0xe3)
+        routes=[];switches=[]
+        def action(u,pc,size,data):
+            if pc==0x15ec780:switches.append(self.reg(0))
+            else:routes.append((self.reg(0),self.reg(1)))
+            self.service(u,pc,size,data)
+        for pc in (0x15ec780,0x160b500):
+            self.u.hook_add(uc.UC_HOOK_CODE,action,begin=pc,end=pc)
+        self.call(tap,1);self.call(tap,3)
+        self.assertEqual(switches,[1]);self.assertFalse(routes)
+        self.call(tap,2)
+        self.assertEqual(routes,[(0xc09bbf58,0x2800)])
+        # Run the unchanged PLAY + Q callback and compare the page and context.
+        msg=0x1742000
+        for event in (0x10050,0x10054,0x1005b,0x10051,0x10055):
+            self.put(msg+8,event);self.call(key,msg)
+        self.assertEqual(routes,[routes[0]]*2);self.assertEqual(switches,[1])
+        self.put(0x416d6b18,0x32);self.call(tap,2)
+        self.assertEqual(len(routes),2)
+
+    def backup_menu(self):
+        self.put(SYMS['g_orig_global_msg'],0)
+        self.put(PAGE,0x1741000);self.put(0x1741000,0xb00);self.put(0x416d5b40,0x30)
+
+    @unittest.skipUnless('backup_tap' in SYMS,'V61 third page')
+    def test_electronic_shutter(self):
+        self.backup_menu();setup=0xc141107c;other=0x58073221;commits=[]
+        def commit(u,pc,size,data):
+            commits.append((self.reg(0),self.word(self.reg(1)),self.reg(2)))
+            self.service(u,pc,size,data)
+        self.u.hook_add(uc.UC_HOOK_CODE,commit,begin=0x160b3cc,end=0x160b3cc)
+        self.put(setup,other)
+        def check(on):
+            self.assertEqual(self.call(0x15ed875,24),on)
+            self.assertEqual(self.word(setup),other | (on<<21))
+            self.assertEqual(self.u.mem_read(MENU+377*720+(677 if on else 635),1)[0],0xdb)
+        self.tap(640,377);check(1)
+        self.put(0x1741000,0x4002);self.put(0x416d6b18,0)
+        hit=self.call(0x15f7195,630 | 410<<16);self.assertEqual(hit,12)
+        self.call(0x15f6d4d,hit)
+        self.backup_menu();self.call(SYMS['ext_osd_draw_cb'],15);check(0)
+        self.tap(260,377);check(1)
+        self.tap(630,341,(630,345));check(1)
+        for flag in (0xc1401123,0xc14098a0,0xc15147c8):
+            self.put(flag,1);self.tap(640,377);self.put(flag,0);check(1)
+        self.tap(640,377);check(0)
+        self.assertEqual(commits,[(0x15e6bc9,0,4)]*4)
+        self.put(setup,0);self.tap(640,377)
+        self.assertEqual(self.word(setup),0x58200221)
+
+    @unittest.skipUnless('sound_load' in SYMS,'V61 sound page')
+    def test_sound(self):
+        import zlib
+        self.backup_menu();self.jobs=[];self.locked=False;self.put(0xc14010d0,1)
+        shot,focus,settings=b'\\M1SHOT.BIN',b'\\M1FOCUS.BIN',b'\\M1USER.BIN'
+        def sample(n):
+            pcm=b'\x01\xff'*(n//2)
+            return b'Y1S1'+struct.pack('<I',zlib.crc32(pcm))+pcm
+        self.card={shot:sample(31200),focus:sample(15360)}
+        for a in (SYMS['file_size'],SYMS['file_read'],SYMS['file_close'],0x1000ac):
+            self.u.hook_add(uc.UC_HOOK_CODE,self.service,begin=a,end=a)
+        buf=0x1742000
+        def play(src):
+            self.put(buf,src);self.put(buf+4,70);self.call(0x18224,buf,until=0x18228)
+            self.assertEqual(self.word(buf+4),70)
+            return self.word(buf)
+        def flush():
+            while self.jobs:
+                fn,arg=self.jobs.pop(0);self.put(buf,arg);self.call(fn,buf)
+        self.call(SYMS['sound_load']);self.assertEqual(self.val('sound_valid'),3)
+        self.assertEqual(play(0x6014d8),0x6014d8)
+        self.tap(440,445);self.assertEqual(self.val('sound_options'),16)
+        self.assertEqual(self.val('g_panel_open'),0)
+        self.put(0x416d5b40,0x33)
+        self.tap(440,69);self.tap(440,450);self.tap(440,66,(440,70))
+        self.assertEqual((self.val('sound_options'),self.val('g_panel_open')),(16,0))
+        self.tap(440,34);self.assertEqual(self.val('g_panel_open'),4)
+        self.tap(430,95);self.assertEqual(self.val('sound_options'),17)
+        self.assertEqual(play(0x61ceb0),0x61ceb0)
+        self.tap(430,234);flush();self.assertEqual(self.val('sound_options'),21)
+        self.put(SYMS['sound_options'],0);self.call(SYMS['sound_load']);self.assertEqual(self.val('sound_options'),21)
+        for addr,path in ((0x6014d8,shot),(0x6041e0,shot),(0x61ceb0,focus)):
+            wav=play(addr);n=len(self.card[path])-8
+            self.assertEqual(self.word(wav+40),n);self.assertEqual(self.word(wav+24),48000)
+            self.assertEqual(self.u.mem_read(wav+44,n),self.card[path][8:])
+        quiet=play(0x610262);self.assertEqual(self.u.mem_read(quiet+44,1920),bytes(1920))
+        self.tap(430,95);self.assertEqual(play(0x6014d8),quiet);self.assertNotEqual(play(0x61ceb0),quiet)
+        self.assertEqual(play(0x657890),0x657890)
+        self.tap(430,450);self.assertEqual(self.val('g_panel_open'),0)
+        self.assertEqual(self.word(0x416d5b40),0x33)
+        for invalid in (sample(1920)[:-1]+b'X',sample(15364),sample(1916),b'',None):
+            self.card[focus]=invalid;self.call(SYMS['sound_load']);self.assertEqual(self.val('sound_valid'),1)
+            self.assertEqual(play(0x61ceb0),0x61ceb0)
+        self.put(SYMS['sound_options'],0);self.card[settings]=bytes(8)
+        self.call(SYMS['sound_load']);self.assertEqual(self.val('sound_options'),0)
+
+    @unittest.skipUnless('hdmi_tick' in SYMS,'V61 HDMI monitor')
+    def test_hdmi_rebind(self):
+        self.u.mem_map(0x30220000,0x1000)
+        calls=[]
+        def monitor(u,pc,size,data):
+            calls.append(tuple(self.reg(i) for i in range(4)));self.service(u,pc,size,data)
+        self.u.hook_add(uc.UC_HOOK_CODE,monitor,begin=0x3778c,end=0x3778c)
+        def route(mode,enabled=1):
+            self.put(SYMS['dev_hdmi_live'],enabled);self.put(0xc15719b4,mode)
+            self.put(0xc150b2bc,1);self.put(0xc150b2d8,19)
+            self.call(SYMS['hdmi_route_v'],0,0,0,0,0,0xc09bbf58,until=0x150d40 if enabled else 0x150cec)
+        def tick(dt=100):
+            self.ms+=dt;self.call(SYMS['hdmi_tick'],self.ms)
+        for mode in (25,26):
+            calls.clear();route(mode)
+            self.put(0x30220044,480);self.put(0x30220048,360);tick()
+            self.put(0x30220044,1080);tick()
+            self.put(0x30220048,720);self.put(0xc15147c8,1);tick()
+            self.assertFalse(calls);self.put(0xc15147c8,0);tick();tick()
+            self.assertEqual(calls,[(mode,1440,1080,1)])
+        calls.clear()
+        for other in (1,23,24,30,31):route(other);tick()
+        route(25,0);tick()
+        route(25);self.put(0xc150b2d8,23);tick()
+        route(25);self.put(PAGE,0x1741000);self.put(0x1741000,0xa00);tick()
+        self.put(PAGE,PHOTO);tick(1600)
+        for connected,dest in ((0,0x150d34),(1,0x150d40)):
+            route(25);self.put(0xc150b2bc,connected)
+            self.assertEqual(self.call(SYMS['hdmi_remove_v'],1,0,0,0,0,0xc09bbf58,until=dest),0)
+            self.assertEqual(self.val('hdmi_live_session'),0)
+            tick()
+        self.assertFalse(calls)
+        self.jobs=[];self.card={}
+        self.u.hook_add(uc.UC_HOOK_CODE,monitor,begin=0x9a8cc,end=0x9a8cc)
+        def worker():
+            self.assertEqual(len(self.jobs),1)
+            fn,stamp=self.jobs.pop();self.put(0x1742000,stamp);self.call(fn,0x1742000)
+        self.put(0x30220044,480);self.put(0x30220048,360)
+        route(25);tick(299);self.assertFalse(self.jobs);tick();tick()
+        route(25);worker()  # stale monitor request after hotplug
+        tick(310);self.put(0xc15147c8,1);worker();self.assertFalse(calls)
+        self.put(0xc15147c8,0);route(26);tick(310);worker();tick(300)
+        self.assertFalse(self.jobs);self.assertEqual([v[:2] for v in calls],[(4,0)])
+        self.put(0x30220044,1080);self.put(0x30220048,720);tick()
+        self.assertEqual(calls[-1],(26,1440,1080,1))
+        self.put(0xc150b2bc,0);self.put(0xc15719b4,1);self.put(0xc150b2d8,4)
+        self.call(SYMS['hdmi_remove_v'],until=0x150d34);tick(320);worker()
+        self.assertEqual(calls[-1][:2],(4,0))
+        self.put(0x30220044,480);self.put(0x30220048,360);tick();tick()
+        self.assertEqual(calls[-1],(1,720,480,1));self.assertEqual(len(calls),4)
+
+    @unittest.skipUnless('movie_limit' in SYMS,'V61 recording switch')
+    def test_movie_limit(self):
+        self.backup_menu();stops=[]
+        def stop(u,pc,size,data):
+            stops.append(self.reg(0));self.service(u,pc,size,data)
+        self.u.hook_add(uc.UC_HOOK_CODE,stop,begin=0x13e170,end=0x13e170)
+        for enabled in (0,1,0):
+            self.assertEqual(self.val('movie_unlocked'),enabled)
+            for limit,t in ((1800,1799),(1800,1800),(1800,1801),(1800,3600),(2,2)):
+                stops.clear();self.u.reg_write(UC_ARM_REG_R0+4,t)
+                self.call(0x13e3ac,limit,until=0x13e3b4)
+                self.assertEqual(stops,[limit] if t>=limit and not(enabled and limit==1800) else [])
+            self.tap(645,171)
+
+    @unittest.skipUnless('backup_tap' in SYMS,'V61 settings backup')
+    def test_card_settings(self):
+        import zlib
+        self.backup_menu();self.card={};self.jobs=[];self.locked=False
+        for a in (SYMS['file_size'],SYMS['file_read'],SYMS['file_close'],0x254e8,0x1597ec,0x15db34,0x14ea88,0x160b3cc):
+            self.u.hook_add(uc.UC_HOOK_CODE,self.service,begin=a,end=a)
+        def state():return self.u.mem_read(SYMS['backup_state'],1)[0]
+        def run_job():
+            self.assertEqual(len(self.jobs),1)
+            proc,arg=self.jobs.pop();self.put(0x1742000,arg);self.call(proc,0x1742000)
+        def action(y):
+            self.tap(400,y);self.tap(400,y);run_job()
+        def tick():
+            self.ms+=201;self.call(SYMS['backup_tick'],self.ms)
+        def restore():
+            action(102);self.tap(400,102)
+            for _ in range(3):
+                tick();run_job()
+                if state()!=6:break
+        main,old=b'\\M1SET.BIN',b'\\M1SET.BAK'
+        self.put(0xc14010d0,0);self.tap(400,34);self.assertEqual(state(),10);self.assertFalse(self.jobs)
+        self.put(0xc14010d0,1);action(102);self.assertEqual(state(),9)
+        self.props.update({6:5,24:37,0x80:4,14:3,0x66:5,7:0});self.tap(650,171);action(34)
+        first=self.card[main];self.assertEqual(len(first),48);self.assertEqual(state(),3)
+        if 'movie_flags' in SYMS:
+            self.assertEqual(self.val('movie_available'),0)  # V59 never receives V61 hooks
+            self.put(SYMS['movie_available'],1)
+            flags=1
+            self.tap(640,240);self.assertEqual(self.val('movie_flags'),flags)
+            if 'portrait_on' in SYMS:
+                self.put(SYMS['album_native'],1)
+                self.tap(640,308);self.assertEqual(self.val('portrait_on'),1)
+                self.tap(640,377);self.assertEqual(self.val('portrait_on'),1)
+            action(34);updated=self.card[main];self.assertEqual(updated[-7],(flags<<1) | 17)
+            self.assertEqual(updated[13:15],bytes([5,0]))
+            self.tap(640,377);self.assertEqual(self.call(0x15ed875,24),0)
+            if 'portrait_on' in SYMS:
+                self.assertEqual(updated[-8],131)
+                self.put(SYMS['album_native'],0)
+                self.tap(640,308);self.assertEqual(self.val('portrait_on'),0)
+            self.ms+=610;self.tap(640,240);self.assertEqual(self.val('movie_flags'),0)
+            self.assertEqual((self.props[0x66],self.props[7]),(5,0))
+            restore()
+            self.assertEqual((state(),self.val('movie_flags')),(7,flags))
+            self.assertEqual((self.props[0x66],self.props[7]),(5,0))
+            self.assertEqual(self.call(0x15ed875,24),1)
+            if 'portrait_on' in SYMS:
+                self.assertEqual((self.val('portrait_on'),self.val('album_native')),(1,1))
+            self.card[main]=first
+            restore()
+            self.assertEqual((state(),self.val('movie_flags')),(7,0))
+            self.assertEqual(self.call(0x15ed875,24),0)
+            legacy=first[:-8]+bytes([first[-8]&3,(first[-7]&7)|4])+first[-6:-4]
+            self.card[main]=legacy+struct.pack('<I',zlib.crc32(legacy))
+            self.tap(640,377);action(102);self.tap(400,102);tick();run_job()
+            self.assertEqual((state(),self.call(0x15ed875,24)),(7,1))
+            retired=legacy[:13]+bytes([4])+legacy[14:]
+            self.card[main]=retired+struct.pack('<I',zlib.crc32(retired));restore()
+            self.assertEqual((state(),self.val('movie_flags'),self.props[0x66],self.props[7]),(8,0,5,0))
+            self.tap(640,377);self.card[main]=first
+            self.tap(400,102);self.put(0x416d5b40,0x32);tick();self.backup_menu();run_job()
+            self.assertEqual(state(),0)
+            if 'portrait_on' in SYMS:
+                self.assertEqual((self.val('portrait_on'),self.val('album_native')),(0,0))
+        self.assertEqual(first[4+27],3)  # slow-sync flash
+        self.assertEqual(zlib.crc32(first[:-4]),int.from_bytes(first[-4:],'little'))
+        self.props[24]=41;self.locked=True;action(34);self.assertEqual(state(),9);self.assertEqual(self.card[main],first)
+        self.locked=False;action(34);self.assertEqual(self.card[old],first)
+        self.card[main]=first[:-1]+bytes([first[-1]^1]);self.props.update({6:0,24:0,0x80:1})
+        self.tap(650,133);action(102);self.assertEqual(state(),5);self.assertEqual(self.props[6],0)
+        self.tap(400,102)
+        for _ in range(4):tick();tick();run_job()
+        self.assertEqual((state(),self.props[6],self.props[24],self.props[0x80],self.val('movie_unlocked')),(7,5,37,4,1))
+        self.put(0xc1411084,0x46464f4c);self.put(0xc141108c,0x45544144)
+        for a in (0x15e6a74,0x15e6e18,0x160b3cc):self.u.hook_add(uc.UC_HOOK_CODE,self.service,begin=a,end=a)
+        action(102);self.tap(400,102)
+        for _ in range(3):tick();run_job()
+        self.assertEqual((state(),self.word(0xc1411084),self.word(0xc141108c)),(7,0,0))
+        self.card[main]=first;self.props[0x80]=1;action(102);self.assertEqual(state(),4)
+        self.tap(400,102);tick();self.put(0x416d5b40,0x32);run_job()
+        self.assertEqual(self.props[0x80],1);self.assertEqual(state(),8)
+        self.put(0x416d5b40,0x30);self.card[old]=first[:-1]
+        invalid=first[:4]+b'\x7f'+first[5:-4]
+        self.card[main]=invalid+struct.pack('<I',zlib.crc32(invalid))
+        action(102);self.assertEqual(state(),9);self.assertFalse(self.jobs)
+        invalid=first[:-8]+b'\x04'+first[-7:-4]
+        self.card[main]=invalid+struct.pack('<I',zlib.crc32(invalid))
+        action(102);self.assertEqual(state(),9);self.assertFalse(self.jobs)
 
     def test_settings(self):
         flat='settings_scroll' in SYMS
@@ -387,7 +701,7 @@ class SoftPeak(unittest.TestCase):
         self.assertEqual((info['aeOn'],info['aeQ10']),(0,0))
         self.assertEqual(self.u.mem_read(MENU+y*720+635,1)[0],0xdb)
         self.save_menu('preview-off.png')
-        self.tap(380,y,(0,0),0x400D6)  # already on the last page
+        if not flat:self.tap(380,y,(0,0),0x400D6)
         self.assertEqual((self.val('g_panel_open'),self.val('preview_on')),(0 if flat else 3,0))
         # Simulate a native row repaint.
         for pc in (SYMS['mta_tick'],SYMS['ensure_dynamic_hooks']):
@@ -473,16 +787,16 @@ class SoftPeak(unittest.TestCase):
         commits=[]
         protected=0
 
-        jobs=(0x15edcd0,0x15edd0c,0x14e7d4,0x15ede8,0x43a40,0x7781c,0x15dd90,0x15eddac)
+        jobs=(0x15edcd0,0x15edd0c,0x14e7d4,0x15ede8,0x43a40,0x7781c,0x15dd90,0x15eddac,0x43710,0x2f910)
         def intercept(u,addr,size,data):
             if addr==0x15ecebc:
-                # Simulate the state at return, without starting a card job.
+                # Stop before any storage or reset job, then emulate the busy state.
                 commits.append((self.word(dialog),self.word(progress)))
                 self.put(stamp,0);self.put(busy,1)
                 u.reg_write(UC_ARM_REG_PC,0x15ecf05)
                 return
             if addr in jobs:
-                self.fail('Unexpected file operation at %x'%addr)
+                self.fail('Unexpected storage or reset operation at %x'%addr)
             self.service(u,addr,size,data)
             if addr==0x14e780:u.reg_write(UC_ARM_REG_R0,1)
             if addr==0x163a54:u.reg_write(UC_ARM_REG_R0,protected)
@@ -505,8 +819,6 @@ class SoftPeak(unittest.TestCase):
         # The third dialog is under reset (0x32), not card settings (0x31).
         for action,header in ((0x44,0x31008d),(0x45,0x310075),(0x46,0x320073)):
             self.assertEqual(self.word(self.word(0x160f088+(action-0x40)*4)),header)
-        self.assertEqual(handler(0x46),0x15ecdf9)
-        for action in (0x44,0x45):
             self.put(0x416d5b88,2 if action==0x45 else 0)
             self.put(0x416d5b8c,int(action==0x45))
             self.assertEqual(handler(action),SYMS['card_msg'])
@@ -520,7 +832,7 @@ class SoftPeak(unittest.TestCase):
             self.assertEqual(self.word(stamp),0)
             for a,value in ((0xc1469c4c,203<<16),(0xc1469c50,308),
                             (0xc1469c58,2<<16),(0x416d6e5c,2),(busy,1),
-                            (PAGE,PHOTO),(selected,0x46),(0x416d6d78,1)):
+                            (PAGE,PHOTO),(selected,action^1),(0x416d6d78,1)):
                 with self.subTest(action=action,changed=hex(a)):
                     old=self.word(a)
                     send(down);tick(24)
@@ -528,7 +840,8 @@ class SoftPeak(unittest.TestCase):
                     self.assertEqual(self.word(stamp),0)
                     self.assertEqual(commits,[])
             send(down);tick(25);send(up);tick(36)
-            protected=1;send(down);tick(36);protected=0
+            if action!=0x46:
+                protected=1;send(down);tick(36);protected=0
             if action==0x45:
                 self.put(0x416d5b88,0);send(down);tick(36);self.put(0x416d5b88,2)
             send(down);tick(33)
@@ -537,7 +850,7 @@ class SoftPeak(unittest.TestCase):
             self.assertEqual(commits,[(action,1054)])
         self.put(page,0x4004);self.put(progress,1)
         self.assertEqual(self.call(0x15efda1,self.ms,until=0x15efda4),1)
-        self.put(page,0xb00);self.put(dialog,0x46);self.put(selected,0x46)
+        self.put(page,0xb00);self.put(dialog,0x47);self.put(selected,0x47)
         self.assertEqual(self.call(0x15efda1,self.ms,until=0x15efda4),0)
         self.assertEqual(self.word(progress),0)
 

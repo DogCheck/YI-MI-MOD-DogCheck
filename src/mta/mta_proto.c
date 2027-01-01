@@ -5,12 +5,10 @@
 #define LUT_COLD
 #endif
 LUT_COLD static int append_str(char *dst, size_t cap, size_t *pos, const char *s) {
-    while (*s) {
-        if (*pos + 1 >= cap) return -1;
-        dst[(*pos)++] = *s++;
-    }
+    if (*pos >= cap) return -1;
+    while (*s && *pos < cap-1) dst[(*pos)++] = *s++;
     dst[*pos] = 0;
-    return 0;
+    return *s ? -1 : 0;
 }
 
 LUT_COLD static int append_ch(char *dst, size_t cap, size_t *pos, char c) {
@@ -88,16 +86,24 @@ int mta_json_get_str(const char *json, const char *key, char *out, size_t cap) {
     return (*v == '"') ? (int)i : -1;
 }
 
+static const char *message_number(const char *p, int neg, int *out) {
+    uint32_t v=0;
+    if (*p<'0' || *p>'9') return NULL;
+    do {
+        uint32_t d=*p++-'0';
+        if (v>214748364u || (v==214748364u && d>7u+neg)) return NULL;
+        v=v*10u+d;
+    } while (*p>='0' && *p<='9');
+    *out=(int)(neg ? 0u-v : v);
+    return p;
+}
+
 int mta_json_get_int(const char *json, const char *key, int *out) {
     if (!json || !out) return -1;
     const char *v = json_find_value(json, key);
     if (!v) return -1;
-    int neg = 0, val = 0, got = 0;
-    if (*v == '-') { neg = 1; v++; }
-    while (*v >= '0' && *v <= '9') { val = val * 10 + (*v - '0'); v++; got = 1; }
-    if (!got) return -1;
-    *out = neg ? -val : val;
-    return 0;
+    int neg = *v == '-';
+    return message_number(v+neg,neg,out) ? 0 : -1;
 }
 
 /* ----------------------------------------------------- BLE DeviceInfo / P2pInfo */
@@ -163,7 +169,6 @@ int mta_build_p2p_info(mta_rng_ctx *rng,
     }
 
     size_t p = 0;
-    out_json[0] = 0;
     append_str(out_json, out_cap, &p, "{\"id\":\"");
     append_str(out_json, out_cap, &p, id_hex);
     append_str(out_json, out_cap, &p, "\",\"ssid\":\"");
@@ -316,15 +321,14 @@ int mta_ws_recv_text(mta_tls_conn *tls, char *buf, size_t cap, int *is_close) {
 
 /* ----------------------------------------------------- MTA WS messages */
 int mta_fmt_version_negotiation(int msg_id, int version, char *out, size_t cap) {
-    size_t p = 0; out[0] = 0;
+    size_t p = 0;
     append_str(out, cap, &p, "action:");
     append_u32(out, cap, &p, (uint32_t)msg_id);
     append_str(out, cap, &p, ":versionNegotiation?{\"version\":");
     append_u32(out, cap, &p, (uint32_t)version);
     append_str(out, cap, &p, ",\"versions\":[");
     append_u32(out, cap, &p, (uint32_t)version);
-    append_str(out, cap, &p, "]}");
-    return (int)p;
+    return append_str(out, cap, &p, "]}") < 0 ? -1 : (int)p;
 }
 
 int mta_fmt_send_request(int msg_id,
@@ -341,7 +345,7 @@ int mta_fmt_send_request(int msg_id,
     const char *disp = fname;
     for (const char *q = fname; *q; q++) if (*q == '/') disp = q + 1;
 
-    size_t p = 0; out[0] = 0;
+    size_t p = 0;
     append_str(out, cap, &p, "action:");
     append_u32(out, cap, &p, (uint32_t)msg_id);
     append_str(out, cap, &p, ":sendRequest?{\"taskId\":\"");
@@ -360,16 +364,14 @@ int mta_fmt_send_request(int msg_id,
     append_u32(out, cap, &p, (uint32_t)file_count);
     append_str(out, cap, &p, ",\"totalSize\":");
     append_u32(out, cap, &p, total);
-    append_str(out, cap, &p, "}");
-    return (int)p;
+    return append_str(out, cap, &p, "}") < 0 ? -1 : (int)p;
 }
 
 int mta_fmt_status_ack(int msg_id, char *out, size_t cap) {
-    size_t p = 0; out[0] = 0;
+    size_t p = 0;
     append_str(out, cap, &p, "ack:");
     append_u32(out, cap, &p, (uint32_t)msg_id);
-    append_str(out, cap, &p, ":status");
-    return (int)p;
+    return append_str(out, cap, &p, ":status") < 0 ? -1 : (int)p;
 }
 
 int mta_ws_parse_msg(const char *text,
@@ -378,19 +380,18 @@ int mta_ws_parse_msg(const char *text,
                      char *name, size_t name_cap,
                      const char **json_out) {
     const char *p = text;
+    if (!type_cap || !name_cap) return -1;
     size_t i = 0;
     while (*p && *p != ':' && i + 1 < type_cap) type[i++] = *p++;
     type[i] = 0;
     if (*p != ':') return -1;
-    p++;
-    int id = 0, got = 0;
-    while (*p >= '0' && *p <= '9') { id = id * 10 + (*p - '0'); p++; got = 1; }
-    if (!got || *p != ':') return -1;
-    *msg_id = id;
+    p = message_number(p+1,0,msg_id);
+    if (!p || *p != ':') return -1;
     p++;
     i = 0;
     while (*p && *p != '?' && i + 1 < name_cap) name[i++] = *p++;
     name[i] = 0;
+    if (*p && *p != '?') return -1;
     if (*p == '?') *json_out = p + 1;
     else *json_out = NULL;
     return 0;
@@ -403,6 +404,9 @@ int mta_http_send_zip(mta_tls_conn *tls,
                       mta_progress_fn progress_fn,
                       uint8_t *scratch, int scratch_size) {
     /* STORE sizes determine Content-Length without reading any payload. */
+#ifdef SHARE_END
+    if (file_count > 10) return -2;
+#endif
     if (file_count<=0 || file_count>65535 || scratch_size<=0) return -2;
     uint32_t total_bytes = 0, total_zip = 22u;
     for (int i = 0; i < file_count; i++) {

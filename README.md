@@ -4,6 +4,14 @@
 
 **[我们做了什么](docs/PROJECT_HISTORY.md) · [拍摄与调色操作](docs/FEATURES.md) · [外置 LUT 格式](docs/LUT_FORMAT.md) · [历次成品发布](https://github.com/XiaoyiM1-reverse/YI-MI-MOD-DogCheck/releases)**
 
+## V67 · M1PLUS 与配套工具
+
+**[两种 EV 操作、构建方法与验证范围](docs/V67.md)** · [声音转换工具源码](tools/M1SoundTool.cs) · [关机动画工具源码](tools/M1OffTool.cs)
+
+EV 可选「点击后用波轮调整」或「滑动和波轮都能调」。新增自定义快门声、合焦声、关机动画、竖拍照片竖屏回放和录像高低码率选择。下拉菜单改用颗粒数量、颗粒大小和光晕三个滑块，上下菜单贴齐左边缘。修复恢复默认设置等长按进度中断问题。
+
+大师模式 C 档右滑菜单的模板镜头限制由下方配套主固件解除，单换 SD 模块不会修改机身固件。本仓库发布源码与构建说明，不附完整 BIN。
+
 ## V61 Panorama · 全景回放主固件（离线测试版）
 
 **[修改说明和构建步骤](docs/TNCS_V61_PanoramaFirmware.md) · [全景修复源码](src/firmware/tncs_panorama.S) · [离线验证报告](docs/v61/reports/)**

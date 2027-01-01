@@ -6,6 +6,9 @@
  * The GUI only reads the separately published thumbnails and selection. */
 #define SHARE_BLOCK 0x41622600u
 #define SHARE_BYTES 8192u
+#define THUMB_INPUT 3584u
+#define THUMB_POOL (SHARE_BYTES-THUMB_INPUT)
+_Static_assert(THUMB_POOL>=4608 && !(THUMB_INPUT&3),"JPEG work area");
 #define SHARE_TILES 8u
 #define SHARE_LIMIT 10u
 typedef char share_path[28]; /* \DCIM\100MEDIA\P0000001.JPG */
@@ -13,12 +16,12 @@ typedef struct {
     uint32_t page, total, count, drawn;
     volatile uint32_t epoch, published, busy, ready;
     share_path selected[SHARE_LIMIT], path[SHARE_TILES];
-    uint8_t image[SHARE_TILES], pixels[SHARE_TILES][80*60/2];
-    uint32_t jpeg_pool[1152];
+    uint8_t image[SHARE_TILES], pixels[SHARE_TILES][80*60*3/8];
 } share_cache;
-#define PICK ((share_cache *)(SHARE_BLOCK + SHARE_BYTES))
-_Static_assert(SHARE_BLOCK + SHARE_BYTES + sizeof(share_cache) <= SHARE_END,
-               "Picker overlaps the module entry");
+#define PICK_ADDR 0x416cdb00u
+#define PICK ((share_cache *)PICK_ADDR)
+_Static_assert(SHARE_BLOCK + SHARE_BYTES <= SHARE_END,"File scratch overlaps code");
+_Static_assert(PICK_ADDR + sizeof(share_cache) <= 0x416d1a50u,"Picker outside retired gamma RAM");
 
 void share_open(void);
 void share_page(int direction);

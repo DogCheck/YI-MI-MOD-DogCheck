@@ -164,7 +164,7 @@ extern void ext_tick_v(void);
 extern void ext_web_v(void);
 extern void hdmi_route_v(void);
 extern void hdmi_remove_v(void);
-u32 hdmi_live_session;
+volatile u32 hdmi_live_session;
 static volatile u32 hdmi_resolution;
 
 /* Keep both TV standards in the EDID subset. The stock selector still
@@ -176,6 +176,59 @@ static u32 hdmi_choose(u32 caps,u32 arg,u32 region) {
     return ((u32 (*)(u32,u32,u32))0x34394u)(caps,arg,region);
 }
 
+#if LUT_TNCS == 59
+/* Hotplug selects playback (19) before the monitor has resized. Track
+ * only a negotiated 1080p session, through the matching disconnect. */
+static volatile u32 hdmi_deadline;
+static volatile u8 hdmi_full,hdmi_requested;
+__attribute__((used)) static void hdmi_start(u32 attached) {
+    hdmi_deadline=0;
+    if(attached)hdmi_full=MEM16(0xc15719b4u)-25u<2;
+    hdmi_live_session=attached;
+    hdmi_requested=0;
+    if(hdmi_full)hdmi_deadline=now_ms()+1500;
+}
+static void hdmi_refresh(u32 *stamp);
+static void hdmi_poll(u32 t,int worker) {
+    u32 end=hdmi_deadline,link=hdmi_live_session;
+    if(!end)return;
+    u32 mode=MEM16(0xc15719b4u),scene=MEM8(0xc150b2d8u);
+    if((s32)(t-end)>=0 || MEM8(0xc150b2bcu)!=link ||
+       (link ? (!dev_hdmi_live || mode-25u>1 || scene!=19) : (mode!=1 || scene!=4))) {
+        if(!worker)hdmi_deadline=0;
+        return;
+    }
+    u32 page=PAGE_NOW;
+    if(!page || (page!=PHOTO_PAGE && MEM32(page)!=0x2100) || MOVIE ||
+       !MEM8(0xc14c76d2u) || MEM32(0xc15147c8u)-1<3 || MEM32(0xc14098a0u) ||
+       MEM32(0xc1514764u) || MEM32(0x853c9cu))return;
+    /* Bank zero, YUV422: lines and pitch in 32-bit words. Never force
+     * a display timing, read an intermediate buffer or touch UI planes. */
+    u32 h=MEM32(0x30220044u),pitch=MEM32(0x30220048u);
+    u32 full=h==1080 && pitch==720;
+    if(!full && !(h==480 && pitch==360))return;
+    if(full==link) {
+        if(worker)return;
+        hdmi_deadline=0;
+        ((void (*)(u32,u32,u32,u32))0x3778cu)(mode,pitch*2,h,1);
+    } else if(end-t<=1200) {
+        /* With an unchanged mode dial 4391C skips monitor reconfiguration.
+         * Ask its worker once for just the monitor pass (9AE98 bit 2). */
+        if(worker)((void (*)(u32,u32))0x9a8ccu)(4,0);
+        else if(!hdmi_requested) {
+            hdmi_requested=1;
+            file_job(hdmi_refresh,&end,4);
+        }
+    }
+}
+static void hdmi_refresh(u32 *stamp) {
+    if(*stamp==hdmi_deadline)hdmi_poll(now_ms(),1);
+}
+static void hdmi_tick(u32 t) {
+    if(hdmi_deadline)hdmi_poll(t,0);
+}
+#endif
+
 /* All globals zero-initialized in .bss (no writable .data!) */
 u32 g_orig_web;
 static u32 g_orig_global_msg;
@@ -185,7 +238,7 @@ static u32 g_last_sub;
 static u32 g_set_draw_countdown;
 static u32 g_need_full_restore;
 static u32 g_last_redraw_ms;
-static u32 g_panel_open; /* 0: author, 1: connections, 2: peaking, 3: switches */
+static u32 g_panel_open; /* 0: author, 1: connections, 2: peaking, 3: switches, 4: sounds */
 #ifdef LUT_PAGE
 void open_peak_settings(void) {
     AUTHOR_PAGE_SWITCH(0xC09BBF58u,PAGE_SETTINGS);
@@ -331,7 +384,7 @@ static u32 decode_branch_target(u32 at, u32 insn) {
     u32 op = insn >> 24;
     if (op != 0xEAu && op != 0xEBu) return 0u;
     int32_t imm = (int32_t)(insn << 8) >> 8;
-    return (u32)((int32_t)(at + 8u) + (imm << 2));
+    return at + 8u + ((u32)imm << 2);
 }
 
 static u32 encode_branch(u32 op, u32 at, u32 to) {
@@ -413,6 +466,9 @@ static u32 next_utf8_cp(const char **pp) {
 }
 
 static const struct zh_glyph *find_glyph(u32 cp) {
+#ifdef LUT_PAGE
+    if(cp-32u<59u) return &k_zh_glyphs[cp-32u];
+#endif
     int lo = 0, hi = (int)ZH_GLYPH_COUNT - 1;
     while (lo <= hi) {
         int mid = (lo + hi) >> 1;
@@ -470,10 +526,10 @@ void hud_center(int left,int y,const char *s,int end,int scale) {
     for(int i=0;i<12 && s[i];i++) {
         const struct zh_glyph *g=find_glyph(s[i]);
         if(!g) break;
-        w=pen+(g->w-1)*scale+2;
-        pen+=g->adv*scale+1;
+        w=pen+(scale?(g->w-1)*scale+2:(g->w*5+3)/4+1);
+        pen+=scale?g->adv*scale+1:g->adv+1+g->adv/4;
     }
-    hud_text(left+(end-left-w)/2,y,s,end,scale);
+    hud_text(left+(end-left>w?(end-left-w)/2:0),y,s,end,scale);
 }
 #endif
 static int ext_measure_utf8(const char *s) {
@@ -583,8 +639,8 @@ static u32 assist_gate(u32 on) {
     return ((u32 (*)(u32))0x11aff0u)(keys ? keys==1 : on);
 }
 
-/* v149's two card confirmations share a timestamp and a 1024 ms progress
- * counter. Only a new press can arm them, not a double tap or a late tick. */
+/* Format, delete-all and restore defaults share v149's timestamp and 1024 ms
+ * counter. Only a fresh press in the current dialog may arm a confirmation. */
 #define CARD_ACTION   MEM32(0x416d6bccu)
 #define CARD_STAMP    MEM32(0x416d6bb4u)
 #define CARD_PROGRESS MEM32(0x416d6b10u)
@@ -593,13 +649,13 @@ static volatile u32 card_hold;
 
 static int card_dialog(u32 action) {
     u32 page=PAGE_NOW;
-    return action-0x44u<=1u && MEM32(0x416d6b18u)==action &&
+    return action-0x44u<=2u && MEM32(0x416d6b18u)==action &&
            page && MEM32(page)==PAGE_SETTINGS;
 }
 
 /* The v149 background poll uses the same word as a flag outside settings.
- * Reading or clearing it during a card confirmation resets the hold every
- * 100 ms. Let only the original GUI timer own it for these two dialogs. */
+ * Reading or clearing it during confirmation resets the hold every 100 ms.
+ * Let only the original GUI timer own it while one of these dialogs is open. */
 u32 card_idle(u32 now) {
     if (card_dialog(CARD_ACTION)) return 0;
     card_hold=0;
@@ -627,8 +683,7 @@ u32 card_msg(const u32 *msg) {
             if (id==0x400d0u || id==0x400d2u) return 0;
         }
     }
-    /* Keep the original card, write-protect and worker checks, timing
-     * cap, commit and busy handling. No direct access to file operations. */
+    /* Keep each action's native checks, timing cap, commit and busy handling. */
     u32 before=CARD_PROGRESS;
     u32 ret=((u32 (*)(const u32 *))0x15ecdf9u)(msg);
     if (!CARD_STAMP || CARD_PROGRESS<before) {
@@ -692,6 +747,9 @@ static void draw_conn_wifi_row(void) {
     }
 }
 
+#if LUT_TNCS == 59
+#include "sound_menu.inc"
+#endif
 static void draw_settings_pane(void) {
     int wst = m1_wifi_state();
     g_drawn_wst = wst;
@@ -701,6 +759,9 @@ static void draw_settings_pane(void) {
     ext_fill_rect(PANE_X, 0, OPEN_PANE_W, HDR_H, C_HDR_BG);
     ext_fill_rect(PANE_X, 0, 2, SCREEN_H, C_LINE);
     if (g_panel_open == 2u) { draw_peak_pane(); return; }
+#if LUT_TNCS == 59
+    if (g_panel_open == 4u) { sound_pane(); return; }
+#endif
 #if defined(LUT_PAGE) && LUT_TNCS != 59
     if (g_panel_open == 3u) {
         ext_draw_utf8(TEXT_X, 17, "<  基础设置", k_ramp_white, 560);
@@ -734,6 +795,7 @@ static void draw_settings_pane(void) {
 #if LUT_TNCS == 59
 #include "ratio_menu.inc"
 #include "settings_menu.inc"
+#include "play_album.inc"
 #endif
 static void ext_osd_draw_cb(u32 arg) {
     menu_queued=0;
@@ -811,7 +873,8 @@ static int ext_read_touch_xy(const u32 *msg, int *ox, int *oy) {
 static int in_btn(int x, int y) {
 #if LUT_TNCS == 59
     return x>=PANE_X && x<ENTRY_RIGHT && (u32)y<SCREEN_H &&
-           (AUTHOR_MENU_SUB ? settings_row(y)>=4 : y>=400);
+           (AUTHOR_MENU_SUB==SUB_MEDIA ? settings_row(y)<MEDIA_ROWS :
+            AUTHOR_MENU_SUB==SUB_BACKUP || (AUTHOR_MENU_SUB ? settings_row(y)>=4 : y>=400));
 #else
 #ifdef LUT_PAGE
     if (x >= 560 && x < SCREEN_W && (u32)y < HDR_H) return 1;
@@ -837,8 +900,10 @@ static void settings_step(int forward) {
     ((fn_void_t)0x14b544u)();
     ((void (*)(u32))0x15f37b8u)(0);
     u32 sub=AUTHOR_MENU_SUB;
-    if(!forward || !sub)
-        ((void (*)(u32,u32))0x15edac5u)(!sub && !forward ? 4 : 5,forward ? SUB_BASIC_SETTINGS : 0);
+    if(!forward || sub!=SUB_MEDIA) {
+        int prev=!sub && !forward;
+        ((void (*)(u32,u32))0x15edac5u)(prev?4:5,prev?0:adjacent(sub,forward));
+    }
 }
 #endif
 
@@ -846,6 +911,13 @@ static void handle_settings_click(int x, int y) {
     if (!g_panel_open) {
 #if LUT_TNCS == 59
         if(!AUTHOR_MENU_SUB)open_settings_pane(1);
+        else if(AUTHOR_MENU_SUB==SUB_BACKUP) {
+            backup_tap(settings_row(y));request_redraw();
+        } else if(AUTHOR_MENU_SUB==SUB_MEDIA) {
+            if(backup_busy())return;
+            backup_state=IDLE;
+            open_settings_pane(4);
+        }
         else if(settings_row(y)==4)open_settings_pane(2);
         else if(settings_row(y)==6) {assist_toggle();request_redraw();}
         else if(preview_ready) {preview_on=!preview_on;preview_delta=0;request_redraw();}
@@ -857,11 +929,22 @@ static void handle_settings_click(int x, int y) {
 
     if (x < PANE_X || x >= OPEN_RIGHT || y < 0 || y >= SCREEN_H) return;
     if (y < HDR_H) {
-        dev_log_line("UI", "CLOSE_PANE_HDR", 0);
         close_pane_and_restore();
         return;
     }
     int row = (y - HDR_H) / ROW_H;
+#if LUT_TNCS == 59
+    if(g_panel_open==4) {
+        if(row==5)close_pane_and_restore();
+        else if(row<4 && !settings_busy()) {
+            u32 shift=row&2, bits=sound_options;
+            u32 mode=(((bits>>shift)&3)+1)%3;
+            options_set((bits&~(3u<<shift))|(mode<<shift));
+            request_redraw();
+        }
+        return;
+    }
+#endif
 #if defined(LUT_PAGE) && LUT_TNCS != 59
     if (g_panel_open == 3u) {
         if (row == 5) close_pane_and_restore();
@@ -876,8 +959,6 @@ static void handle_settings_click(int x, int y) {
     if (g_panel_open == 2u) {
         if (row == 0 && sp_ready) {
             sp_on = !sp_on;
-            dev_log_begin("PEAK");dev_log_str("on=");dev_log_u32(sp_on);
-            dev_log_str(" frames=");dev_log_u32(sp_frames);dev_log_end(1);
         }
         else if (row == 5) { close_pane_and_restore(); return; }
         else if (x >= TEXT_X && x < TEXT_X+500 && (row == 2 || row == 4)) {
@@ -891,15 +972,9 @@ static void handle_settings_click(int x, int y) {
     if (row == 0) {
         dev_usb_mode = (dev_usb_mode + 1u) % 4u;
         dev_apply_usb_mode();
-        dev_log_begin("UI");
-        dev_log_str("USB -> "); dev_log_u32(dev_usb_mode);
-        dev_log_end(1);
         request_redraw();
     } else if (row == 1) {
         dev_hdmi_live = dev_hdmi_live ? 0u : 1u;
-        dev_log_begin("UI");
-        dev_log_str("HDMI -> "); dev_log_u32(dev_hdmi_live);
-        dev_log_end(1);
         request_redraw();
     } else if (row == 2) {
         hdmi_resolution=(hdmi_resolution+1)%3;
@@ -910,7 +985,6 @@ static void handle_settings_click(int x, int y) {
             request_redraw();
             return;
         }
-        dev_log_line("UI", "CLOSE_PANE", 0);
         close_pane_and_restore();
     }
 }
@@ -947,6 +1021,7 @@ static void clear_pb_overlay(void) {
 
 #ifdef SHARE_END
 #include "share_menu.inc"
+#include "fx_sliders.inc"
 #endif
 
 static int begin_pb_draw(void) {
@@ -1126,9 +1201,6 @@ void ext_4004_enter(void) {
     g_pb_mode_t0 = now_ms();
     g_pb_down = 0u;
     g_pb_airdrop_arg = 0xFu;
-    dev_log_begin("PB");
-    dev_log_str("4004_ENTER photo="); dev_log_sstr(g_pb_photo_path, 48u);
-    dev_log_end(1);
 }
 
 void ext_4004_draw(u32 arg) {
@@ -1215,11 +1287,6 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
 #endif
         g_pb_down = 0u;
         if ((u32)(now_ms() - g_pb_mode_t0) < 250u) return;
-        dev_log_begin("PB");
-        dev_log_str("TAP mode="); dev_log_u32(g_pb_mode);
-        dev_log_str(" x="); dev_log_s32(x);
-        dev_log_str(" y="); dev_log_s32(y);
-        dev_log_end(1);
         if (g_pb_mode == 1u && y >= 340 && y <= 460) {
 #ifdef SHARE_END
             if (x>=416 && x<560) {
@@ -1237,7 +1304,6 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
                 clear_pb_overlay();
                 g_pb_mode = 3u;
                 g_pb_mode_t0 = now_ms();
-                dev_log_line("PB", "-> AIRDROP", 0);
                 AUTHOR_4004_ENTER();
                 u32 q[3];
                 q[0] = 0x015F7875u;
@@ -1250,9 +1316,6 @@ void ext_4004_msg(u32 ctx, const u32 *msg) {
 #endif
                 g_pb_mode = 2u;
                 g_pb_mode_t0 = now_ms();
-                dev_log_begin("PB");
-                dev_log_str("-> MTA photo="); dev_log_sstr(g_pb_photo_path, 48u);
-                dev_log_end(1);
                 mta_start_scan();
                 request_pb_redraw();
             } else if (x >= 515 && x <= 700) {
@@ -1348,6 +1411,8 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
         extern volatile u32 trace_input[4],trace_count;
         if(id-0x10000u<0x20000u || id-0x400d0u<=11u) trace_input[trace_count++&3]=id;
 #if LUT_TNCS == 59
+        if(PAGE_NOW==ALBUM_PAGE && id-0x400d0u<12)album_touch(id);
+        if(fx_drag.word && !FX_SHEET)fx_drag.word=0;
         if (assist_on && id-0x10030u<4u) assist_key(id-0x10030u);
 #endif
         if (PAGE_NOW==PHOTO_PAGE) {
@@ -1364,6 +1429,10 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
          * chooser itself is already provided by our 0x4004 callbacks, so
          * open it directly while the finger is still in the single view. */
         if (id == 0x400D6u && PAGE_NOW && MEM32(PAGE_NOW) == 0x0A00u &&
+#if LUT_TNCS == 59
+            !album_pinch &&
+#endif
+            !MEM32(0xc144b82cu) && !MEM32(0xc144b948u) && MEM16(0xc144b78cu)<=100 &&
             MEM32(0xC144B784u + 0x1C8u) == 0u && !g_pb_mode) {
             g_pb_mode_t0 = now_ms();
             g_pb_down = 0u;
@@ -1371,9 +1440,6 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
             goto handled;
         }
         if (id == 0x4Au) {
-            dev_log_begin("USB_NB");
-            dev_log_str("eat_usb_ui msg="); dev_log_hex(id);
-            dev_log_end(1);
             return 0u;
         }
         {
@@ -1405,9 +1471,6 @@ static u32 ext_global_msg(u32 ctx, const u32 *msg) {
         if (g_panel_open || sub == SUB_BASIC_SETTINGS) {
 #endif
             if (g_panel_open && (id == 0x10054u || id == 0x10055u)) {
-                dev_log_begin("UI");
-                dev_log_str("CIRCLE_KEY id="); dev_log_hex(id);
-                dev_log_end(0);
                 close_pane_and_restore();
                 goto handled;
             }
@@ -1560,13 +1623,20 @@ void ext_tick(void) {
         dev_log_end(1);
     }
     u32 t = now_ms();
-    u32 restarted = (t < g_last_ms) ? 1u : 0u;
+    /* A normal 32-bit millisecond rollover must not discard a live worker. */
+    u32 restarted = t < g_last_ms && g_last_ms-t < 0x80000000u;
+#if LUT_TNCS == 59
+    album_tick(t);
+    hdmi_tick(t);
+    backup_tick(t);
+#endif
     g_last_ms = t;
 
     ensure_dynamic_hooks();
     if (MEM32(0xC14E1250u) == 0xFFFFFFFFu) MEM32(0xC14E1250u) = 0u;
     mta_tick(restarted);
 #ifdef SHARE_END
+    fx_tick(t);
     if (g_pb_mode==4) {
         share_tick();
         if (PICK->published==PICK->epoch && PICK->ready!=PICK->drawn) request_pb_redraw();
@@ -1607,7 +1677,6 @@ void ext_tick(void) {
 
         volatile u8 *fb = menu_fb();
         u32 since = t - g_last_redraw_ms;
-        int wst_now = m1_wifi_state();
 #if LUT_TNCS == 59
         if(ratio_page()) {
             if(fb && fb[64*720+180]!=0x97 && since>=120) request_redraw();
@@ -1616,20 +1685,27 @@ void ext_tick(void) {
         ratio_reset();
         if (!g_panel_open && settings_list(tab,sub)) {
             if(fb && !MENU_MOVING && since>=120 &&
-               (fb[(sub?360:120)*720+705]!=MENU_MARK ||
-                (sub && ((preview_ready && fb[377*720+(preview_on?677:635)]!=0xdb) ||
-                         fb[445*720+(assist_on?677:635)]!=0xdb))))request_redraw();
+               (fb[track_y(sub)*720+705]!=MENU_MARK ||
+                (sub==SUB_BACKUP && (backup_drawn!=backup_state || fb[settings_y(2)*720+(movie_unlocked?677:635)]!=0xdb ||
+                                    fb[settings_y(4)*720+(portrait_on?677:635)]!=0xdb ||
+                                    fb[settings_y(5)*720+(electronic_shutter()?677:635)]!=0xdb ||
+                                    fb[settings_y(6)*720+(external_video()?677:635)]!=0xdb)) ||
+                (sub==SUB_BASIC_SETTINGS && ((preview_ready && fb[settings_y(5)*720+(preview_on?677:635)]!=0xdb) ||
+                         fb[settings_y(6)*720+(assist_on?677:635)]!=0xdb))))request_redraw();
             return;
         }
 #endif
         if (g_panel_open) {
             int wiped = (fb && fb[30 * SCREEN_W + PANE_X + 4] != C_HDR_BG);
+#if LUT_TNCS == 59
+            if(g_panel_open==4 && options_drawn!=options_error)wiped=1;
+#endif
 #if defined(LUT_PAGE) && LUT_TNCS != 59
             /* The native first page uses the same header colour. */
             if (g_panel_open == 3 && fb && preview_ready)
                 wiped |= fb[94 * SCREEN_W + (preview_on ? 677 : 635)] != 0xdb;
 #endif
-            if ((wiped && since >= 200u) || wst_now != g_drawn_wst) {
+            if ((wiped && since >= 200u) || m1_wifi_state() != g_drawn_wst) {
                 request_redraw();
             }
 #if LUT_TNCS != 59
@@ -1648,7 +1724,7 @@ void ext_tick(void) {
             if (g_set_draw_countdown > 0u) {
                 g_set_draw_countdown--;
                 request_redraw();
-            } else if ((wiped && since >= 200u) || wst_now != g_drawn_wst) {
+            } else if ((wiped && since >= 200u) || m1_wifi_state() != g_drawn_wst) {
                 request_redraw();
             }
         }
@@ -1714,8 +1790,13 @@ __asm__(
     "  cmpne r1, #0x2100\n"
     "  cmpne r1, #0xB00\n"
     "  bne 1f\n"
+#if LUT_TNCS == 59
+    "  mov r0, #1\n"
+    "  bl hdmi_start\n"
+#else
     "  mov r1, #1\n"
     "  str r1, [r2]\n"
+#endif
     "2:ldr r1, =0xC09C3054\n"
     "  mov r0, #0\n"
     "  strb r0, [r1]\n"
@@ -1730,6 +1811,18 @@ __asm__(
     "  str r0, [r2]\n"
     "  cmp r1, #1\n"
     "  bne 3f\n"
+#if LUT_TNCS == 59
+    /* After a real disconnect, keep the stock mode reapply at 150D34.
+     * Resetting just the LCD leaves the ISP on its HDMI stride. */
+    "  ldr r1, =0xC150B2BC\n"
+    "  ldrb r1, [r1]\n"
+    "  cmp r1, #0\n"
+    "  bne 4f\n"
+    "  bl hdmi_start\n"
+    "  mov r0, #0\n"
+    "  b 3f\n"
+    "4:\n"
+#endif
     "  ldr r1, [r5, #0x184]\n"
     "  cmp r1, #0\n"
     "  beq 3f\n"
@@ -1741,6 +1834,11 @@ __asm__(
     ".ltorg\n"
 );
 
+static void patch_br(u32 addr,u32 old_w,u32 op,u32 dst);
+#if LUT_TNCS == 59
+#include "play_video.inc"
+#include "shutdown.inc"
+#endif
 static void ext_wait_worker(u32 *arg) {
     (void)arg;
     u32 want_tick = encode_branch(BL_OP, 0x0262F8u, (u32)author_tick_v);
@@ -1773,6 +1871,9 @@ static void ext_wait_worker(u32 *arg) {
     lut_load_bank();  /* File worker only, before input dispatch is extended. */
 #if LUT_TNCS == 59
     ratio_load();
+    fx_load();
+    sound_load();
+    shutdown_load();
 #endif
 #endif
 
@@ -1788,6 +1889,11 @@ static void ext_wait_worker(u32 *arg) {
     dev_log_end(1);
 
     dis_dsp();
+#if LUT_TNCS == 59
+    patch_br(0x18224u,encode_branch(BL_OP,0x18224u,0x1000acu),BL_OP,(u32)sound_dispatch);
+    video_install();
+    shutdown_install();
+#endif
     /* Chain after the author's screen callback, not over either veneer. */
     if (MEM32(VIEW + 0x5A4B8u) == 0xEB560295u &&
         MEM32(VIEW + 0x5A4C0u) == 0xEB56035Bu &&
@@ -1826,14 +1932,24 @@ static void patch_br(u32 addr, u32 old_w, u32 op, u32 dst) {
     patch_word(addr, old_w, encode_branch(op, addr, dst));
 }
 
+#if LUT_TNCS == 59
+#include "play_orientation.inc"
+static void movie_install(void) {
+    /* V61 CAnyLens 4K100: both profile blocks and all four callers must match. */
+    if(MEM32(VIEW+0x11b1c4u)!=0xeb2031f9u || MEM32(VIEW+0x7fbbcu)!=0xeb229f82u ||
+       MEM32(VIEW+0x86150u)!=0xeb228621u || MEM32(VIEW+0x8753cu)!=0xeb228126u)return;
+    u32 crc=mta_crc32_update(~0u,(const u8 *)(VIEW+0x927954u),292);
+    if(mta_crc32_final(mta_crc32_update(crc,(const u8 *)(VIEW+0x927df8u),28))!=0xbd302b9fu)return;
+    patch_br(0x927954u,0xe59fc100u,B_OP,(u32)movie_gate);
+    movie_available=MOVIE_LOW;
+}
+#endif
+
 #ifdef LUT_PAGE
 #ifdef LUT_STOCK_RESTORE
 volatile u32 stock_state;
 #endif
 __attribute__((used,noinline)) void lut_bss_begin(u32 admission) {
-#ifdef SHARE_END
-    PICK->busy=PICK->epoch=PICK->published=PICK->count=0;
-#endif
 #ifdef LUT_GRADE
     /* The adapter lives outside EXT_BSS, directly before ADRP. */
     for (volatile u32 *p = (volatile u32 *)0x4164f800u; p < (volatile u32 *)0x4164ff00u; p++)
@@ -1850,6 +1966,10 @@ __attribute__((used,noinline)) void lut_bss_begin(u32 admission) {
 }
 #endif
 void ext_begin(void) {
+#ifdef SHARE_END
+    /* v149's initial upper copy is now complete. */
+    PICK->busy=PICK->epoch=PICK->published=PICK->count=0;
+#endif
 #ifndef LUT_PAGE
     for (volatile u32 *p = (volatile u32 *)EXT_BSS; p < (volatile u32 *)(EXT_BSS + EXT_BSS_SIZE); p++)
         *p = 0u;
@@ -1884,7 +2004,11 @@ void ext_begin(void) {
     };
     dis_dsp();
 #if LUT_TNCS == 59
+    play_install();
+    movie_install();
     patch_br(0x3757a4u,0xeaf69611u,B_OP,(u32)assist_gate);
+    if(MEM32(VIEW+0x13e3a8u)==0xe59f0150u && MEM32(VIEW+0x13e3acu)==0xe1540000u)
+        patch_br(0x13e3b0u,0x2bffff6eu,0x2b000000u,(u32)movie_limit);
 #endif
     shutter_install();
     u32 meter_ready = meter_fast_install();

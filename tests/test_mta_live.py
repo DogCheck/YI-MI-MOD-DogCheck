@@ -59,10 +59,12 @@ class TestLiveTransfer(unittest.TestCase):
         # Ask the linked transfer engine for the size of this exact SD file.
         c.write_bytes(sym['g_target_path'], path.replace('/', '\\').encode('ascii') + b'\0')
         self.assertEqual(c.call_gui(sym['scan_latest_dcim_files'], 1), 1)
-        self.assertEqual(c.r32(sym['g_files'] + 144), len(jpeg))
+        layout = build/'memory.json'
+        stride = json.loads(layout.read_text())['mta_file_item_bytes'] if layout.exists() else 156
+        self.assertEqual(c.r32(sym['g_files'] + stride - 12), len(jpeg))
         self.assertLess(clip['photo'], len(jpeg))
         # LTO drops the unused context argument. Seek to PCM + both index sectors.
-        scratch = 0x4164D780
+        scratch = 0x41622600 if 'share_open' in sym else 0x4164D780
         for offset in range(len(jpeg)-1536, len(jpeg), 512):
             self.assertEqual(c.call_gui(sym['m1_file_rd'], 0, offset, scratch, 512), 512)
             self.assertEqual(c.read_bytes(scratch, 512), jpeg[offset:offset+512])
@@ -72,7 +74,7 @@ class TestLiveTransfer(unittest.TestCase):
         if 'share_open' in sym:
             # Cam has no playback display interrupts. Seed the mounted index
             # as in sim/job.py, then use the stock lookup and file-task queue.
-            pick = 0x41624600
+            pick = 0x416cdb00 if 'sound_load' in sym else 0x41624600
             folder, name = path.split('/')[-2:]
             c.write_bytes(0xc14038d4, folder.encode('ascii') + b'\0')
             c.w32(0xc1409418, 1)

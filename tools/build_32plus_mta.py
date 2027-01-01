@@ -14,7 +14,7 @@ Memory layout inside PLUSMAX = 0xFD000 (1,036,288 B):
   0x0164FF00..0x016A58E3  Author's untouched "ADRP" overlay (350,692 B, hdr[7]=0x75F00)
   0x416A5900..0x416A77FF  Extension .bss (7,936 B)
   0x416A7800..0x416AFFFF  MTA scratch RAM (34 KB)
-  0x416B0000..0x416D1A4F  Author's upper copy (untouched!)
+  0x416B0000..0x416D1A4F  Author's upper copy; TNCS reuses the retired gamma tail after init
   0x416D3000..0x416D6FFF  Author's .bss (untouched!)
 
 Outputs:
@@ -121,12 +121,15 @@ def main(lut=None):
     orig_main = orig[:orig_adrp_off]
     orig_adrp = orig[orig_adrp_off:]
     assert EXT_BASE == PLUS_LOW + orig_adrp_off, "EXT_BASE must immediately follow orig_main"
-    # V60 on TNCS 59: split retired v149 tables between file-task scratch,
-    # the picker cache and code. Preserve the module copy count and ADRP.
+    # Keep the 8 KiB file scratch below the code. After v149's one-time
+    # relocation the upper copies of the eight unused gamma tables are RAM.
     start = EXT_BASE
     if getattr(lut,'version',None)==59:
-        start -= 0x8000
-        assert start == 0x162a600 and not any(orig_main[0x585dc:])
+        start = 0x1624600
+        assert not any(orig_main[0x585dc:])
+        assert struct.unpack_from('<II',orig_main,0x160b230-PLUS_LOW)==(0x1610b8c,0xffff796c)
+        assert 0x416b0000+(0x16225dc-0x1610b8c)==0x416c1a50
+        assert 0x416b0000+4*0x8694==0x416d1a50
         orig_main = orig_main[:start-PLUS_LOW]
 
     defines = dict(
@@ -140,6 +143,7 @@ def main(lut=None):
     if lut is not None:
         defines.update(LUT_PAGE='1', LUT_COLD='__attribute__((noinline))')
         if lut.fast: defines['SP3_FAST']='1'
+        if getattr(lut, 'ev_dial_only', False): defines['EV_DIAL_ONLY']='1'
         if lut.stall_trial: defines['STALL_TRIAL']='1'
         if getattr(lut,'restore',None) or getattr(lut,'sync',False) or getattr(lut,'main_isp',False) or getattr(lut,'tncs',False):
             defines['SHUTTER_12500']='1'
@@ -190,10 +194,11 @@ def main(lut=None):
         end = start + len(o.data)
 
     ext_bin = o.data
-    assert start + len(ext_bin) <= PLUS_LOW + ADRP_OFF, (
-        f"ext end 0x{start+len(ext_bin):08x} > ADRP start 0x{PLUS_LOW+ADRP_OFF:08x}"
-    )
-    assert o.bss[1] <= EXT_BSS_SZ, f".bss {o.bss[1]} > {EXT_BSS_SZ}"
+    capacity = (lut.ext_limit if lut else PLUS_LOW + ADRP_OFF) - start
+    if len(ext_bin) > capacity:
+        raise ValueError(f"extension overlaps reserved storage by {len(ext_bin)-capacity} bytes")
+    if o.bss[0] != EXT_BSS or o.bss[1] > EXT_BSS_SZ:
+        raise ValueError(f"unexpected .bss {o.bss}, expected 0x{EXT_BSS:X} and <= {EXT_BSS_SZ} bytes")
     assert (PLUS_LOW + ADRP_OFF + len(orig_adrp)) <= (EXT_BSS & 0x0FFFFFFF), (
         f"ADRP end 0x{PLUS_LOW+ADRP_OFF+len(orig_adrp):08x} overlaps EXT_BSS 0x{EXT_BSS:08x}"
     )
@@ -275,6 +280,11 @@ def main(lut=None):
     out_bin = OUT + "M1PLUS.BIN"
     open(out_bin, "wb").write(img)
     json.dump({k: v for k, v in o.sym.items() if k[0] != "$"}, open(OUT + "symbols.json", "w"), indent=0)
+    with open(OUT + 'memory.json', 'w', encoding='utf8') as f:
+        json.dump(dict(extension=dict(start=start, used=len(ext_bin), capacity=capacity),
+                       bss=dict(start=EXT_BSS, used=o.bss[1], capacity=EXT_BSS_SZ),
+                       mta_file_item_bytes=60 if 'SHARE_END' in defines else 156,
+                       overlay=dict(offset=ADRP_OFF, size=len(orig_adrp))), f, indent=2)
     shutil.copy2(out_bin, FINAL + "M1PLUS.BIN")
     if lut is None and '--module-only' not in sys.argv:
         shutil.copy2(fw_path, FINAL + "firmware.bin")
@@ -282,10 +292,9 @@ def main(lut=None):
     code = sum(s for _, s in o.code)
     print(f"3.2+ Enhanced M1PLUS.BIN: {total_len} bytes ({total_len/1024:.1f} KB) / PLUSMAX {PLUSMAX} bytes")
     print(f"  orig main  : {len(orig_main)} B (0x{PLUS_LOW:X}..0x{PLUS_LOW+len(orig_main)-1:X})")
-    capacity = PLUS_LOW + ADRP_OFF - (entry_va - 4)
     print(f"  ext code+ro: {len(ext_bin)} B (code {code} B, consts {len(ext_bin)-code} B) / {capacity} B ({capacity-len(ext_bin)} B free)")
     print(f"  ADRP ovl   : {len(orig_adrp)} B at off 0x{ADRP_OFF:X} (VA 0x{PLUS_LOW+ADRP_OFF:X}..0x{PLUS_LOW+ADRP_OFF+len(orig_adrp)-1:X}, hdr[7] updated & sum==0 OK)")
-    print(f"  ext .bss   : {o.bss[1]} B / {EXT_BSS_SZ} B (at 0x{EXT_BSS:X})")
+    print(f"  ext .bss   : {o.bss[1]} B / {EXT_BSS_SZ} B ({EXT_BSS_SZ-o.bss[1]} B free at 0x{EXT_BSS+o.bss[1]:X})")
     print(f"  MTA RAM    : 0x{MTA_RAM:X}..0x{MTA_RAM+0x8800-1:X} (author .bss at 0x416D3000)")
     print(f"  entry      : 0x{new_entry:08X} (pre-tag '3-f3' verified, csum OK)")
     print(f"  copied to  : {FINAL}M1PLUS.BIN" + ("" if lut is not None or '--module-only' in sys.argv else " & firmware.bin"))

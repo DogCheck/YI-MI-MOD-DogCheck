@@ -92,19 +92,17 @@ static int compose(struct layer *out,const struct profile *p,const signed char *
     }
     /* Fade an SD curve with its LUT. Retain built-in black and slopes.
      * No second gamma on Standard, a neutral bank, or a 0% external LUT. */
-    int mix=external?strength:20, sum=0, y=p->black, tone=p->black!=0;
+    int mix=external?strength:20, carry=0, y=p->black, tone=p->black!=0;
     for(int i=0;i<17;i++) {
-        int base=std_record.rec[72+i],s=base+((int)p->rec[72+i]-base)*mix/20;
+        /* Diffuse rounding through the trapezoidal integral. Both inputs
+         * end at 4095, so the last unit-weight slope consumes all carry. */
+        int base=std_record.rec[72+i],twice=i>0 && i<16;
+        int target=base*(20-mix)+p->rec[72+i]*mix;
+        int s=(target+(carry>>twice)+10)/20;
+        carry+=(target-20*s)*(1+twice);
         out->curve[17+i]=s;
-        sum+=s*((i==0 || i==16)?1:2);
+        tone|=s!=base;
     }
-    if(external) for(int i=16;i>=0 && sum!=4095;i--) {
-        int weight=(i==0 || i==16)?1:2,s=out->curve[17+i];
-        int delta=weight==1?4095-sum:(4095-sum)/2;
-        delta=limit(delta,-s,255-s);
-        out->curve[17+i]=s+delta;sum+=weight*delta;
-    }
-    for(int i=0;i<17;i++) tone|=out->curve[17+i]!=std_record.rec[72+i];
     out->curve[0]=tone;
     /* The standalone CEQ writer reuses its stack. Clearing the enable bit
      * alone leaves the preceding film's 33 curve words in the next packet. */
